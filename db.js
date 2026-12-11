@@ -17,18 +17,40 @@ const DB = (() => {
         if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        // iPhone の Safari は、ページを離れて戻ったときなどに接続を勝手に閉じることがある → 次回つなぎ直す
+        db.onclose = () => { if (current === db) dbp = current = null; };
+        db.onversionchange = () => { db.close(); if (current === db) dbp = current = null; };
+        current = db;
+        resolve(db);
+      };
+      req.onerror = () => { dbp = null; reject(req.error); };
+      req.onblocked = () => { dbp = null; reject(new Error('データベースを開けません。このアプリを開いている他のタブを閉じてください')); };
     });
     return dbp;
+  }
+  let current = null;
+  // 別ページから戻ってきたとき（Safari のページキャッシュ復元）は接続を作り直す
+  addEventListener('pageshow', e => { if (e.persisted) dbp = current = null; });
+
+  // 接続が閉じていたら1回だけつなぎ直して再実行
+  async function transaction(names, mode) {
+    for (let i = 0; ; i++) {
+      const db = await open();
+      try { return db.transaction(names, mode); }
+      catch (e) {
+        if (i === 0 && (e.name === 'InvalidStateError' || /clos/i.test(e.message))) { dbp = current = null; continue; }
+        throw e;
+      }
+    }
   }
 
   function wrap(req) {
     return new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
   }
   async function store(name, mode = 'readonly') {
-    const db = await open();
-    return db.transaction(name, mode).objectStore(name);
+    return (await transaction(name, mode)).objectStore(name);
   }
 
   // 変更通知（同期用）。silent 中は通知しない（同期で取り込んだ変更が再同期を起こさないように）
@@ -49,9 +71,8 @@ const DB = (() => {
     async del(name, key) { const r = await wrap((await store(name, 'readwrite')).delete(key)); notify(name, key); return r; },
     async clear(name) { return wrap((await store(name, 'readwrite')).clear()); },
     async putMany(name, values) {
-      const db = await open();
+      const t = await transaction(name, 'readwrite');
       return new Promise((resolve, reject) => {
-        const t = db.transaction(name, 'readwrite');
         const s = t.objectStore(name);
         values.forEach(v => s.put(v));
         t.oncomplete = () => { notify(name); resolve(); };
