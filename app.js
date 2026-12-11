@@ -281,7 +281,31 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
   return f;
 }
 
-async function storeFile(file, buf, hash) {
+// 写真を「文字が読める画質」のJPEGに縮小（長辺2000px・画質75%）。小さくならなければ元のまま
+const IMG_MAX = 2000, IMG_QUALITY = 0.75;
+async function shrinkImage(file) {
+  if (!/^image\//.test(file.type) || file.type === 'image/gif' || file.type === 'image/svg+xml') return file;
+  try {
+    const img = await createImageBitmap(file);
+    const k = Math.min(1, IMG_MAX / Math.max(img.width, img.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); // 透過PNG対策
+    g.drawImage(img, 0, 0, c.width, c.height);
+    img.close?.();
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', IMG_QUALITY));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' });
+  } catch (err) {
+    console.warn('画像の縮小に失敗したため元のまま保存します', err);
+    return file;
+  }
+}
+
+// hash は元ファイルのもの（同じ写真を再登録したときの重複検出用）
+async function storeFile(original, buf, hash) {
+  const file = await shrinkImage(original);
   const id = uid();
   await DB.put('files', { id, name: file.name, type: file.type || (file.name.endsWith('.pdf') ? 'application/pdf' : ''), blob: file, hash, addedAt: Date.now() });
   return id;
