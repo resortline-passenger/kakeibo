@@ -1,6 +1,6 @@
 // IndexedDB ラッパー（データはすべてこのブラウザ内に保存）
 const DB = (() => {
-  const NAME = 'my-kakeibo', VERSION = 1;
+  const NAME = 'my-kakeibo', VERSION = 2;
   let dbp = null;
 
   function open() {
@@ -16,6 +16,8 @@ const DB = (() => {
         }
         if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+        // v2: AI解析待ちのレシート（端末内のみ・同期しない）
+        if (!db.objectStoreNames.contains('pending')) db.createObjectStore('pending', { keyPath: 'id' });
       };
       req.onsuccess = () => {
         const db = req.result;
@@ -57,7 +59,7 @@ const DB = (() => {
   const SYNCED_META = ['accounts', 'cats', 'recons', 'tombstones'];
   let listener = null, silent = 0;
   const notify = (name, key) => {
-    if (silent || !listener) return;
+    if (silent || !listener || name === 'pending') return;
     if (name === 'meta' && !SYNCED_META.includes(key)) return;
     listener(name);
   };

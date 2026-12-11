@@ -75,8 +75,11 @@
         <label class="btn">ファイルを選ぶ<input type="file" id="receipt-file" accept="image/*,application/pdf" multiple hidden></label>
         <label class="btn secondary">カメラで撮影<input type="file" id="receipt-camera" accept="image/*" capture="environment" hidden></label>
       </div>
-      <label class="inline"><input type="checkbox" id="receipt-ocr" checked> 画像の文字読み取り（OCR）を行う（初回は言語データのダウンロードに時間がかかります）</label>
+      <label class="inline" id="receipt-ocr-row"><input type="checkbox" id="receipt-ocr" checked> 画像の文字読み取り（OCR）を行う（初回は言語データのダウンロードに時間がかかります）</label>
+      <p class="hint" id="receipt-mode"></p>
     </div>
+    <div id="ai-box"></div>
+    <div id="ai-results"></div>
     <div id="receipt-queue"></div>
   </section>
 
@@ -154,6 +157,28 @@
       <p class="hint">1行に1カテゴリ。</p>
       <button id="cat-save">カテゴリを保存</button>
     </div>
+    <div class="panel" id="ai-panel">
+      <h2>AI読み取り（Claude）</h2>
+      <p class="hint">レシート画像・PDFを Anthropic 社の AI「Claude」に送って、日付・合計・店名・支払方法・品目を読み取ります。撮影したレシートは「未解析の箱」に溜めておき、まとめて解析できます。</p>
+      <div class="toolbar">
+        <label style="flex:1 1 280px">APIキー <input id="ai-key" type="password" autocomplete="off" style="width:100%"></label>
+        <label>モデル <select id="ai-model"></select></label>
+      </div>
+      <div class="toolbar">
+        <button id="ai-save">保存</button>
+        <button id="ai-clear" class="secondary" hidden>APIキーを削除</button>
+        <span class="hint">状態：<span id="ai-status"></span></span>
+      </div>
+      <details class="hint"><summary>APIキーの取得方法・料金・注意点</summary>
+        <ol>
+          <li><a href="https://platform.claude.com/" target="_blank" rel="noopener">Claude Console</a> にログイン（claude.ai とは別のアカウントです）</li>
+          <li>「Billing」でクレジットを購入（最低購入額あり）</li>
+          <li>「API Keys」で新しいキーを作成し、上の欄に貼り付けて保存</li>
+        </ol>
+        <p><b>料金の目安（1枚あたり）：</b>Opus 5.5 で約3〜6円、Haiku 5.5 で約0.1〜0.3円（画像の大きさや品目数で変わります）。</p>
+        <p><b>注意：</b>レシート画像は解析のため Anthropic 社に送信されます。APIキーはこの端末のブラウザ内にだけ保存され、Googleドライブには同期しません（PCとスマホそれぞれで登録してください）。キーが漏れると他人に使われる恐れがあるので、使わなくなったら Console で無効にしてください。</p>
+      </details>
+    </div>
     <div class="panel" id="sync-panel">
       <h2>Googleドライブ同期（PC・スマホ間）</h2>
       <p class="hint">自分のGoogleドライブの「アプリ専用の保存領域」を使って、PCとスマホのデータを自動で同期します。ドライブのファイル一覧には表示されず、このアプリ以外からは読めません。登録・編集・削除のたびに数秒後、またアプリを開いたときに同期されます。</p>
@@ -216,6 +241,7 @@
 <script src="db.js"></script>
 <script src="parsers.js"></script>
 <script src="sync.js"></script>
+<script src="ai.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

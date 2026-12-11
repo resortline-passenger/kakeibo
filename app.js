@@ -453,6 +453,9 @@ renderers.entry = () => openEntry(null);
 
 // ---------- レシート・PDF ----------
 function receiptAdd(files) {
+  if (!files?.length) return;
+  // AI読み取りが有効なら「未解析の箱」に溜める。無効なら従来どおりその場で文字読み取り
+  if (AI.enabled()) return AIBox.add([...files]);
   for (const file of files) receiptItem(file);
 }
 async function receiptItem(file) {
@@ -534,6 +537,137 @@ const dz = $('#receipt-drop');
 dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('over'); });
 dz.addEventListener('dragleave', () => dz.classList.remove('over'));
 dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('over'); receiptAdd(e.dataTransfer.files); });
+
+
+// ---------- AI解析：レシートを溜めてまとめて解析 ----------
+const PAY_ACCOUNT = {
+  cash: () => 'a_cash', credit_card: () => firstOfType('card', 'a_cash'), paypay: () => (acct('a_paypay') ? 'a_paypay' : firstOfType('emoney')),
+  suica: () => (acct('a_suica') ? 'a_suica' : firstOfType('emoney')), other_emoney: () => firstOfType('emoney', 'a_cash'), unknown: () => 'a_cash',
+};
+const PAY_LABEL = { cash: '現金', credit_card: 'クレジットカード', paypay: 'PayPay', suica: 'Suica', other_emoney: '電子マネー', unknown: '不明' };
+const AIBox = {
+  cards: new Map(), running: false, urls: new Map(),
+  url(rec) { if (!this.urls.has(rec.id)) this.urls.set(rec.id, URL.createObjectURL(rec.blob)); return this.urls.get(rec.id); },
+  async add(files) {
+    for (const file of files) {
+      const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+      const buf = await file.arrayBuffer();
+      const hash = await sha256(buf);
+      const registered = await findFileByHash(hash);
+      const inBox = !registered && (await DB.all('pending')).some(p => p.hash === hash);
+      const blob = isPdf ? file : await shrinkImage(file);
+      await DB.put('pending', {
+        id: uid(), name: blob.name || file.name, type: isPdf ? 'application/pdf' : (blob.type || 'image/jpeg'), blob, hash,
+        addedAt: Date.now(), status: 'waiting',
+        dup: registered ? 'このレシートは登録済みです' : inBox ? '箱に同じ写真があります' : '',
+      });
+    }
+    toast(`${files.length}枚を箱に入れました`);
+    this.render();
+  },
+  async render() {
+    const box = $('#ai-box'); if (!box) return;
+    if (!AI.enabled()) { box.innerHTML = ''; return; }
+    const all = (await DB.all('pending')).sort((a, b) => a.addedAt - b.addedAt);
+    const waiting = all.filter(p => p.status === 'waiting' || p.status === 'analyzing' || p.status === 'error');
+    const n = all.filter(p => p.status === 'waiting' || p.status === 'error').length;
+    box.innerHTML = `<div class="panel">
+      <h2>未解析の箱 <span class="badge">${waiting.length}枚</span></h2>
+      <p class="hint">撮影・選択したレシートはここに溜まります。好きなタイミングで「AI解析スタート」を押すと、まとめて読み取ります（${esc(AI.MODELS[AI.model()])}）。</p>
+      <div class="pgrid">${waiting.map(p => `<div class="pitem" data-id="${p.id}">
+        ${p.type === 'application/pdf' ? '<div class="pdfthumb">PDF</div>' : `<img src="${this.url(p)}" alt="">`}
+        <span class="pst ${p.status}">${{ waiting: '待機中', analyzing: '解析中…', error: 'エラー' }[p.status]}</span>
+        ${p.status !== 'analyzing' ? `<button class="small secondary pdel" title="箱から削除">×</button>` : ''}
+        ${p.error ? `<div class="perr">${esc(p.error)}</div>` : ''}${p.dup ? `<div class="perr">${esc(p.dup)}</div>` : ''}
+      </div>`).join('') || '<p class="muted">箱は空です。📷で撮影するか、ファイルを選んでください。</p>'}</div>
+      <div class="toolbar"><button id="ai-start" ${n && !this.running ? '' : 'disabled'}>${this.running ? 'AI解析中…' : `AI解析スタート（${n}枚）`}</button></div>
+    </div>`;
+    for (const p of all.filter(p => p.status === 'done')) if (!this.cards.has(p.id)) this.card(p);
+    for (const [id, el] of this.cards) if (!all.some(p => p.id === id && p.status === 'done')) { el.remove(); this.cards.delete(id); }
+  },
+  async start() {
+    if (this.running) return;
+    this.running = true;
+    const queue = (await DB.all('pending')).filter(p => p.status === 'waiting' || p.status === 'error').sort((a, b) => a.addedAt - b.addedAt);
+    for (const p of queue) { p.status = 'analyzing'; p.error = ''; await DB.put('pending', p); }
+    this.render();
+    const cats = [...new Set([...S.cats.expense, '未分類'])];
+    let ok = 0, ng = 0;
+    const worker = async () => {
+      while (queue.length) {
+        const p = queue.shift();
+        try {
+          p.result = await AI.analyze(p, cats);
+          p.status = 'done'; ok++;
+        } catch (err) {
+          console.error(err);
+          p.status = 'error'; p.error = err.message; ng++;
+        }
+        await DB.put('pending', p);
+        this.render();
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]); // 3枚ずつ同時に解析
+    this.running = false;
+    this.render();
+    toast(`AI解析が終わりました（成功 ${ok}枚${ng ? `・失敗 ${ng}枚` : ''}）。内容を確認して登録してください`);
+  },
+  toTx(p) {
+    const r = p.result || {};
+    const payee = (r.store_name || '').trim();
+    // 過去に同じ店で選んだカテゴリがあればそれを優先
+    const learned = S.tx.filter(t => t.kind === 'expense' && t.payee === payee && t.category && t.category !== '未分類').sort((a, b) => b.createdAt - a.createdAt)[0]?.category;
+    const category = learned || (S.cats.expense.includes(r.category) ? r.category : '未分類');
+    const items = (r.items || []).filter(i => i.name);
+    const tx = {
+      kind: 'expense', date: /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') ? r.date : today(), amount: r.total || '',
+      accountId: (PAY_ACCOUNT[r.payment_method] || PAY_ACCOUNT.unknown)(), category, payee,
+      memo: items.map(i => `${i.name} ${i.price}`).join(' / ').slice(0, 200),
+      source: p.type === 'application/pdf' ? 'pdf' : 'receipt', items, aiModel: r.usage?.model,
+    };
+    if (category === '交通費') tx.transit = { from: '', to: '' };
+    return tx;
+  },
+  card(p) {
+    const r = p.result || {};
+    const el = document.createElement('div');
+    el.className = 'panel qitem';
+    const warn = [!r.is_receipt && 'レシートではない可能性があります', !r.total && '合計金額を読み取れませんでした', !r.date && '日付を読み取れませんでした', r.note, p.dup].filter(Boolean);
+    el.innerHTML = `<div class="thumb">${p.type === 'application/pdf' ? `<iframe src="${this.url(p)}" style="width:100%;height:260px;border:1px solid var(--line)"></iframe>` : `<img src="${this.url(p)}" alt="">`}</div>
+      <div><div class="status hint"><b>AI解析結果</b>　支払方法：${PAY_LABEL[r.payment_method] || '不明'}
+        ${warn.length ? `<br><span class="ng">⚠ ${warn.map(esc).join(' / ')}</span>` : '<br><span class="ok">内容を確認して登録してください</span>'}</div>
+        <div class="formslot"></div>
+        ${(r.items || []).length ? `<details><summary>品目（${r.items.length}件）</summary><table>${r.items.map(i => `<tr><td>${esc(i.name)}</td><td class="num">${yen(i.price)}</td></tr>`).join('')}</table></details>` : ''}
+      </div>`;
+    $('img', el)?.addEventListener('click', () => { $('#modal-body').innerHTML = `<img src="${this.url(p)}">`; $('#modal').showModal(); });
+    const form = txForm(this.toTx(p), {
+      submitLabel: '登録',
+      onCancel: async () => { if (confirm('この解析結果を破棄しますか？（レシート画像も箱から消えます）')) { await DB.del('pending', p.id); this.render(); } },
+      onSubmit: async (t, _f, form) => {
+        if (sameTx(t).length && !form.dataset.confirmed) {
+          form.dataset.confirmed = '1';
+          return form.setWarn(`同じ日付・金額の取引が既に${sameTx(t).length}件あります（PayPay等で取り込み済みかもしれません）。二重計上でなければもう一度「登録」を押してください。`);
+        }
+        t.items = this.toTx(p).items;
+        t.fileId = await storeFile(new File([p.blob], p.name, { type: p.type }), null, p.hash);
+        await saveTx(t); refreshPayeeList();
+        await DB.del('pending', p.id);
+        toast(`登録しました：${t.payee || ''} ${yen(t.amount)}`);
+        this.render();
+      },
+    });
+    $('.formslot', el).appendChild(form);
+    $('#ai-results').appendChild(el);
+    this.cards.set(p.id, el);
+  },
+};
+document.addEventListener('click', async e => {
+  if (e.target.id === 'ai-start') AIBox.start();
+  if (e.target.classList.contains('pdel')) {
+    const id = e.target.closest('.pitem').dataset.id;
+    await DB.del('pending', id); AIBox.render();
+  }
+});
 
 // ---------- 取り込みプレビュー共通 ----------
 function importTable(container, rows, cols, onImport) {
@@ -804,8 +938,39 @@ $('#acct-add').addEventListener('submit', async e => {
 });
 
 // ---------- 設定 ----------
+renderers.receipt = () => {
+  $('#receipt-ocr-row').hidden = AI.enabled();
+  $('#receipt-mode').innerHTML = AI.enabled()
+    ? '<span class="ok">AI読み取りモード</span>：撮影・選択したレシートは下の「未解析の箱」に溜まります。'
+    : 'AI読み取りは未設定です（設定画面でAPIキーを登録すると、まとめてAI解析できます）。今は端末内の簡易読み取りを使います。';
+  AIBox.render();
+};
+renderers.ai = () => {
+  const c = AI.cfg();
+  $('#ai-model').innerHTML = Object.entries(AI.MODELS).map(([id, label]) => `<option value="${id}" ${id === AI.model() ? 'selected' : ''}>${label}</option>`).join('');
+  $('#ai-key').value = '';
+  $('#ai-key').placeholder = c.apiKey ? `登録済み（…${c.apiKey.slice(-4)}）` : 'sk-ant-...';
+  $('#ai-clear').hidden = !c.apiKey;
+  $('#ai-status').innerHTML = c.apiKey ? '<span class="ok">有効</span>' : '未設定';
+};
+$('#ai-save').addEventListener('click', () => {
+  const key = $('#ai-key').value.trim();
+  const c = AI.cfg();
+  if (key) {
+    if (!/^sk-ant-/.test(key)) return toast('APIキーの形式が正しくありません（sk-ant- で始まります）');
+    c.apiKey = key;
+  }
+  c.model = $('#ai-model').value;
+  if (!c.apiKey) return toast('APIキーを入力してください');
+  AI.setCfg(c); renderers.ai(); toast('AI読み取りの設定を保存しました');
+});
+$('#ai-clear').addEventListener('click', () => {
+  if (!confirm('この端末からAPIキーを削除しますか？')) return;
+  const c = AI.cfg(); delete c.apiKey; AI.setCfg(c); renderers.ai(); toast('APIキーを削除しました');
+});
 renderers.settings = async () => {
   renderers.sync();
+  renderers.ai();
   $('#cat-expense').value = S.cats.expense.join('\n');
   $('#cat-income').value = S.cats.income.join('\n');
   const files = await DB.all('files');
