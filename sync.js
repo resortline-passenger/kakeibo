@@ -93,29 +93,73 @@ const Drive = (() => {
   const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
   const GIS = 'https://accounts.google.com/gsi/client';
   const TOKEN_KEY = 'kakeibo-gtoken';
+  const STATE_KEY = 'kakeibo-oauth-state';
   let tokenClient = null, clientId = null;
 
   const tokenValid = () => {
     try { const t = JSON.parse(localStorage.getItem(TOKEN_KEY)); return t && t.exp > Date.now() + 60000 ? t.token : null; }
     catch { return null; }
   };
+  const saveToken = (token, expiresIn) =>
+    localStorage.setItem(TOKEN_KEY, JSON.stringify({ token, exp: Date.now() + (Number(expiresIn || 3600) - 60) * 1000 }));
+
+  // iPhone/iPad の Safari と「ホーム画面に追加」したアプリはポップアップでのログインが不安定なため、
+  // Googleのログイン画面へ移動して戻ってくる方式を使う
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  const usesRedirect = () => isIOS || standalone;
+  const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
+
+  function setClient(id) { clientId = id; }
   async function init(id) {
     clientId = id;
-    await loadScript(GIS);
-    tokenClient = null;
+    if (!usesRedirect()) await loadScript(GIS).catch(() => {});
   }
-  // ログイン（ポップアップ）。ボタン操作の中から呼ぶ必要があります
+  function preload() { if (!usesRedirect()) loadScript(GIS).catch(() => {}); }
+
+  function redirectSignIn(consent) {
+    const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    localStorage.setItem(STATE_KEY, JSON.stringify({ state, clientId, at: Date.now() }));
+    const q = new URLSearchParams({
+      client_id: clientId, redirect_uri: redirectUri(), response_type: 'token',
+      scope: SCOPE, state, include_granted_scopes: 'true',
+    });
+    if (consent) q.set('prompt', 'consent');
+    location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + q;
+    return new Promise(() => {}); // ページを移動するので完了しない
+  }
+  // ログイン画面から戻ってきたときの処理。戻り値：null（該当なし）| { ok, clientId } | { error }
+  function handleRedirect() {
+    const h = location.hash;
+    if (!/[#&](access_token|error)=/.test(h)) return null;
+    const p = new URLSearchParams(h.slice(1));
+    history.replaceState(null, '', location.pathname + location.search);
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(STATE_KEY)); } catch { }
+    localStorage.removeItem(STATE_KEY);
+    if (!saved || saved.state !== p.get('state')) return { error: 'ログインの確認に失敗しました。もう一度お試しください' };
+    if (p.get('error')) return { error: p.get('error') === 'access_denied' ? 'ログインがキャンセルされました' : 'Googleログインに失敗しました：' + p.get('error') };
+    const scope = p.get('scope');
+    if (scope && !scope.includes('drive.appdata')) return { error: 'Googleドライブへのアクセスが許可されませんでした。もう一度ログインしてチェックを入れてください' };
+    saveToken(p.get('access_token'), p.get('expires_in'));
+    return { ok: true, clientId: saved.clientId };
+  }
+
+  // ログイン。PCはポップアップ（開けなければ画面移動型に切り替え）、iPhoneは画面移動型
   function signIn(consent = false) {
+    if (usesRedirect() || !window.google?.accounts?.oauth2) return redirectSignIn(consent);
     return new Promise((resolve, reject) => {
-      if (!window.google?.accounts?.oauth2) return reject(new Error('Googleのログイン部品を読み込めませんでした'));
       tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: clientId, scope: SCOPE,
         callback: r => {
           if (r.error) return reject(new Error('Googleログインに失敗しました：' + r.error));
-          localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: r.access_token, exp: Date.now() + (r.expires_in - 60) * 1000 }));
+          saveToken(r.access_token, r.expires_in);
           resolve(r.access_token);
         },
-        error_callback: e => reject(new Error(e.type === 'popup_closed' ? 'ログインがキャンセルされました' : 'Googleログインに失敗しました：' + (e.message || e.type))),
+        error_callback: e => {
+          if (e.type === 'popup_failed_to_open') return void redirectSignIn(consent);
+          reject(new Error(e.type === 'popup_closed' ? 'ログインがキャンセルされました' : 'Googleログインに失敗しました：' + (e.message || e.type)));
+        },
       });
       tokenClient.requestAccessToken({ prompt: consent ? 'consent' : '' });
     });
@@ -155,7 +199,7 @@ const Drive = (() => {
   }
   const update = (id, blob) => req(`${UP}/${id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': blob.type }, body: blob });
   const remove = id => req(`${API}/${id}`, { method: 'DELETE' });
-  return { init, signIn, signOut, tokenValid, list, download, create, update, remove };
+  return { init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, list, download, create, update, remove };
 })();
 
 // ---------- 同期の実行 ----------
@@ -258,10 +302,17 @@ const Sync = (() => {
     timer = setTimeout(() => syncNow(), ms);
   }
 
+  // ボタン操作から呼ぶ。ポップアップ方式では、Safari に止められないよう待ち処理より先にログイン画面を開く
   async function connect(clientId) {
-    await DB.setMeta('syncCfg', { clientId: clientId.trim(), enabled: true });
-    await Drive.init(clientId.trim());
-    await Drive.signIn(true);
+    clientId = clientId.trim();
+    Drive.setClient(clientId);
+    if (Drive.usesRedirect()) {
+      await DB.setMeta('syncCfg', { clientId, enabled: true });
+      return Drive.signIn(true);
+    }
+    const login = Drive.signIn(true);
+    await DB.setMeta('syncCfg', { clientId, enabled: true });
+    await login;
     return syncNow({ interactive: true });
   }
   async function disconnect() {

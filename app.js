@@ -911,7 +911,9 @@ function hookAutoSync() {
   setInterval(() => { if (document.visibilityState === 'visible') doSync(false); }, 5 * 60000);
 }
 renderers.sync = async () => {
+  Drive.preload();
   const c = await Sync.cfg();
+  $('#sync-redirect').textContent = Drive.redirectUri();
   $('#sync-client').value = c?.clientId || '';
   $('#sync-origin').textContent = location.origin;
   const on = !!(c?.enabled && c?.clientId);
@@ -943,7 +945,16 @@ $('#sync-disconnect').addEventListener('click', async () => {
     refreshPayeeList();
     openEntry(null);
     show('dashboard');
-    if (await Sync.enabled()) { hookAutoSync(); doSync(false); }
+    // Googleのログイン画面から戻ってきた場合
+    const back = Drive.handleRedirect();
+    if (back?.ok) { await DB.setMeta('syncCfg', { clientId: back.clientId, enabled: true }); toast('Googleにログインしました。同期します…'); }
+    else if (back?.error) toast(back.error);
+    if (await Sync.enabled()) {
+      hookAutoSync();
+      Drive.preload();
+      const r = await doSync(false);
+      if (back?.ok && r) toast(`同期しました（受信 ${r.received}件）`);
+    }
     if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(console.warn);
     // スマホのブラウザが容量不足時にデータを自動削除しないよう要求
     if (navigator.storage?.persist && !(await navigator.storage.persisted())) navigator.storage.persist();

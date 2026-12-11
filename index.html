@@ -173,7 +173,9 @@
           <li>「Google Auth Platform（OAuth同意画面）」で開始：アプリ名を入力、対象は<b>外部</b>、連絡先に自分のメールアドレス</li>
           <li>「対象」→「テストユーザー」に<b>自分のGoogleアカウント</b>を追加</li>
           <li>「データアクセス」でスコープ <code>.../auth/drive.appdata</code> を追加</li>
-          <li>「クライアント → クライアントを作成」：種類は<b>ウェブアプリケーション</b>、「承認済みの JavaScript 生成元」に <code id="sync-origin"></code> を追加</li>
+          <li>「クライアント → クライアントを作成」：種類は<b>ウェブアプリケーション</b>。<br>
+            「承認済みの JavaScript 生成元」に <code id="sync-origin"></code> を追加<br>
+            「承認済みのリダイレクト URI」に <code id="sync-redirect"></code> を追加（iPhoneでのログインに必要）</li>
           <li>表示された「クライアントID」を上の欄に貼り付けて「同期を開始」</li>
         </ol>
         PCとスマホで同じクライアントIDを入力し、同じGoogleアカウントでログインしてください。
