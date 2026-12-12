@@ -12,11 +12,12 @@ const AI = (() => {
   function schema(categories) {
     return {
       type: 'object',
-      required: ['is_receipt', 'store_name', 'date', 'total', 'payment_method', 'category', 'items', 'note'],
+      required: ['is_receipt', 'store_name', 'date', 'time', 'total', 'payment_method', 'category', 'items', 'note'],
       properties: {
         is_receipt: { type: 'boolean' },
         store_name: { type: 'string' },
         date: { type: 'string' },
+        time: { type: 'string' },
         total: { type: 'integer' },
         payment_method: { type: 'string', enum: ['cash', 'credit_card', 'paypay', 'suica', 'other_emoney', 'unknown'] },
         category: { type: 'string', enum: categories },
@@ -30,6 +31,7 @@ const AI = (() => {
 - is_receipt: レシート・領収書ならtrue
 - store_name: 店名（チェーン店は支店名まで。例「セブン-イレブン 渋谷店」）。読めなければ空文字
 - date: 利用日 YYYY-MM-DD。和暦（令和n年）は西暦に直す。年が印字されていない場合だけ、今日以前で最も近い日付にする。読めなければ空文字
+- time: 利用時刻 HH:MM（24時間表記。午後3時5分→15:05）。読めなければ空文字
 - total: 実際に支払った税込の合計金額（円・整数）。「合計」「お会計」「ご請求額」「お支払金額」の金額。「小計」「お預り」「お釣り」「(内)消費税」「対象額」は合計ではない。読めなければ0
 - payment_method: クレジット/VISA/カード→credit_card、PayPay→paypay、Suica/交通系IC→suica、その他の電子マネー・QR決済→other_emoney、「お預り」「お釣り」がある→cash、不明→unknown
 - category: 候補から最も適切なもの

@@ -231,7 +231,7 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
     <div class="row"><span>種別</span><span class="seg">
       ${Object.entries(KIND).map(([k, v]) => `<label><input type="radio" name="${name}" value="${k}">${v}</label>`).join('')}
     </span></div>
-    <div class="row"><span>日付</span><input type="date" name="date" required></div>
+    <div class="row"><span>日時</span><span class="dt"><input type="date" name="date" required><input type="time" name="time" step="60" aria-label="時刻（24時間）"></span></div>
     <div class="row"><span>金額（円）</span><input type="text" inputmode="numeric" name="amount" class="amt" required placeholder="0"></div>
     <div class="row"><span class="lbl-acct">支払元</span><select name="accountId"></select></div>
     <div class="row r-to"><span>入金先</span><select name="toAccountId"></select></div>
@@ -259,6 +259,7 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
   function fill(t) {
     (f.querySelector(`input[name="${name}"][value="${t.kind || 'expense'}"]`) || {}).checked = true;
     el('date').value = t.date || today();
+    el('time').value = normTime(t.time);
     el('amount').value = t.amount ? t.amount.toLocaleString('ja-JP') : '';
     el('accountId').innerHTML = acctOptions(t.accountId || 'a_cash');
     el('toAccountId').innerHTML = acctOptions(t.toAccountId || 'a_paypay');
@@ -288,7 +289,7 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
     if (amount == null || amount === 0) return toast('金額を正しく入力してください');
     if (k === 'transfer' && el('accountId').value === el('toAccountId').value) return toast('移動元と入金先が同じです');
     const out = {
-      ...tx, kind: k, date: el('date').value, amount: Math.abs(amount),
+      ...tx, kind: k, date: el('date').value, time: normTime(el('time').value), amount: Math.abs(amount),
       accountId: el('accountId').value,
       toAccountId: k === 'transfer' ? el('toAccountId').value : undefined,
       category: k === 'transfer' ? undefined : el('category').value,
@@ -335,6 +336,20 @@ async function storeFile(original, buf, hash) {
   const id = uid();
   await DB.put('files', { id, name: file.name, type: file.type || (file.name.endsWith('.pdf') ? 'application/pdf' : ''), blob: file, hash, addedAt: Date.now() });
   return id;
+}
+
+// 時刻を HH:MM（24時間）にそろえる。読めなければ空文字
+function normTime(t) {
+  const m = String(t || '').normalize('NFKC').match(/(\d{1,2})[:時](\d{2})/);
+  if (!m || +m[1] > 23 || +m[2] > 59) return '';
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+// 日時の表示：MM:DD:HH:MM（時刻がなければ MM:DD）
+function stamp(date, time) {
+  const [, mm, dd] = (date || '').split('-');
+  if (!mm) return date || '';
+  const hm = normTime(time);
+  return `${mm}:${dd}${hm ? ':' + hm : ''}`;
 }
 
 function sameTx(t) {
@@ -420,7 +435,7 @@ renderers.list = () => {
     (!aVal || t.accountId === aVal || t.toAccountId === aVal) &&
     (!cVal || (cVal === '__transfer' ? t.kind === 'transfer' : t.category === cVal)) &&
     (!q || `${t.payee} ${t.memo} ${t.transit?.from ?? ''} ${t.transit?.to ?? ''}`.toLowerCase().includes(q))
-  ).sort((a, b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '') || b.createdAt - a.createdAt);
+  ).sort((a, b) => b.date.localeCompare(a.date) || normTime(b.time).localeCompare(normTime(a.time)) || b.createdAt - a.createdAt);
   const inc = rows.filter(t => t.kind === 'income').reduce((s, t) => s + t.amount, 0);
   const exp = rows.filter(t => t.kind === 'expense').reduce((s, t) => s + t.amount, 0);
   $('#list-total').innerHTML = `${rows.length}件　収入 <span class="inc">${yen(inc)}</span>　支出 <span class="exp">${yen(exp)}</span>`;
@@ -430,7 +445,7 @@ renderers.list = () => {
       const cls = t.kind === 'income' ? 'inc' : t.kind === 'expense' ? 'exp' : 'muted';
       const ac = t.kind === 'transfer' ? `${esc(acctName(t.accountId))} → ${esc(acctName(t.toAccountId))}` : esc(acctName(t.accountId));
       const desc = [t.payee, t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : '', t.memo].filter(Boolean).map(esc).join(' / ');
-      return `<tr class="txrow"><td class="c-date">${t.date}${t.time ? ` <span class="muted">${t.time.slice(0, 5)}</span>` : ''}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
+      return `<tr class="txrow"><td class="c-date" title="${t.date}${t.time ? ' ' + normTime(t.time) : ''}">${stamp(t.date, t.time)}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
         <td class="c-acct">${ac}</td><td class="c-cat">${esc(t.category || '')}</td><td class="c-desc">${desc || '<span class="muted">（内容なし）</span>'}</td><td class="num c-amt ${cls}">${sign}${yen(t.amount)}</td>
         <td class="c-file">${t.fileId ? `<button class="link" data-file="${t.fileId}" title="添付を表示">📎</button>` : ''}</td>
         <td class="c-ops"><button class="small secondary" data-edit="${t.id}">編集</button> <button class="small secondary" data-del="${t.id}">削除</button></td></tr>`;
@@ -445,7 +460,7 @@ $('#list-table').addEventListener('click', async e => {
   if (b.dataset.edit) openEntry(S.tx.find(t => t.id === b.dataset.edit));
   if (b.dataset.del) {
     const t = S.tx.find(x => x.id === b.dataset.del);
-    if (!confirm(`${t.date} ${t.payee || ''} ${yen(t.amount)} を削除しますか？（元に戻せません）`)) return;
+    if (!confirm(`${stamp(t.date, t.time)} ${t.payee || ''} ${yen(t.amount)} を削除しますか？（元に戻せません）`)) return;
     await deleteTx(t.id); toast('削除しました'); renderers.list();
   }
 });
@@ -515,7 +530,7 @@ async function receiptItem(file) {
   const dupFile = await findFileByHash(hash);
   if (dupFile) {
     const used = S.tx.find(t => t.fileId === dupFile.id);
-    form.setWarn(`このファイルは登録済みです${used ? `（${used.date} ${esc(used.payee || '')} ${yen(used.amount)}）` : ''}。二重登録に注意してください。`);
+    form.setWarn(`このファイルは登録済みです${used ? `（${stamp(used.date, used.time)} ${esc(used.payee || '')} ${yen(used.amount)}）` : ''}。二重登録に注意してください。`);
   }
 
   try {
@@ -658,7 +673,7 @@ const AIBox = {
       const rec = {
         id: uid(), fileId, name: f.name, type: isPdf ? 'application/pdf' : (f.type || 'image/jpeg'), hash,
         addedAt: now, updatedAt: now, status: 'waiting',
-        dup: inTx ? `このレシートは登録済みです（${inTx.date} ${inTx.payee || ''} ${yen(inTx.amount)}）` : inBox ? '箱に同じ写真があります' : '',
+        dup: inTx ? `このレシートは登録済みです（${stamp(inTx.date, inTx.time)} ${inTx.payee || ''} ${yen(inTx.amount)}）` : inBox ? '箱に同じ写真があります' : '',
       };
       await DB.put('pending', rec); pend.push(rec);
     }
@@ -782,7 +797,7 @@ const AIBox = {
     const category = learned || (S.cats.expense.includes(r.category) ? r.category : '未分類');
     const items = (r.items || []).filter(i => i.name);
     const tx = {
-      kind: 'expense', date: /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') ? r.date : today(), amount: r.total || '',
+      kind: 'expense', date: /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') ? r.date : today(), time: normTime(r.time), amount: r.total || '',
       accountId: (PAY_ACCOUNT[r.payment_method] || PAY_ACCOUNT.unknown)(), category, payee,
       memo: items.map(i => `${i.name} ${i.price}`).join(' / ').slice(0, 200),
       source: p.type === 'application/pdf' ? 'pdf' : 'receipt', items, aiModel: r.model,
@@ -912,7 +927,7 @@ function paypayBuild(parsed) {
     const n = seen.get(ext) || 0; seen.set(ext, n + 1); if (n) ext += '#' + n;
     const c = p.content, m = p.method;
     const viaAcct = /クレジット|カード/.test(m) && !/PayPayカード.*残高/.test(m) ? CARD : /ポイント/.test(m) && !/残高/.test(m) ? PT : PP;
-    const tx = { date: p.date, time: p.time, source: 'paypay', extId: ext, payee: p.partner || c, memo: [c, m].filter(Boolean).join(' / ') };
+    const tx = { date: p.date, time: normTime(p.time), source: 'paypay', extId: ext, payee: p.partner || c, memo: [c, m].filter(Boolean).join(' / ') };
     if (p.inn) {
       tx.amount = p.inn;
       if (/チャージ/.test(c)) Object.assign(tx, { kind: 'transfer', accountId: from, toAccountId: PP, payee: 'PayPayチャージ' });
@@ -932,7 +947,7 @@ function paypayRender() {
   if (!lastPayPay) return;
   const rows = paypayBuild(lastPayPay);
   importTable($('#paypay-preview'), rows, [
-    { label: '日時', render: r => `${r.p.date}<br><span class="muted">${r.p.time}</span>` },
+    { label: '日時', render: r => stamp(r.p.date, r.p.time) },
     { label: '取引内容', render: r => esc(r.p.content) },
     { label: '取引先', render: r => esc(r.p.partner) },
     { label: '取引方法', render: r => esc(r.p.method) },
