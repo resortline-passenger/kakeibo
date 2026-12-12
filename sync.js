@@ -102,17 +102,18 @@ const Drive = (() => {
   const API = 'https://www.googleapis.com/drive/v3/files';
   const UP = 'https://www.googleapis.com/upload/drive/v3/files';
   const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+  // ゲストページにレシート画像を載せるときだけ追加で許可をもらう（このアプリが作ったファイルだけを扱える権限）
+  const SHARE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
   const GIS = 'https://accounts.google.com/gsi/client';
   const TOKEN_KEY = 'kakeibo-gtoken';
   const STATE_KEY = 'kakeibo-oauth-state';
   let tokenClient = null, clientId = null;
 
-  const tokenValid = () => {
-    try { const t = JSON.parse(localStorage.getItem(TOKEN_KEY)); return t && t.exp > Date.now() + 60000 ? t.token : null; }
-    catch { return null; }
-  };
-  const saveToken = (token, expiresIn) =>
-    localStorage.setItem(TOKEN_KEY, JSON.stringify({ token, exp: Date.now() + (Number(expiresIn || 3600) - 60) * 1000 }));
+  const tokenRec = () => { try { const t = JSON.parse(localStorage.getItem(TOKEN_KEY)); return t && t.exp > Date.now() + 60000 ? t : null; } catch { return null; } };
+  const tokenValid = () => tokenRec()?.token || null;
+  const canShare = () => !!tokenRec()?.scope?.includes('drive.file');
+  const saveToken = (token, expiresIn, scope = '') =>
+    localStorage.setItem(TOKEN_KEY, JSON.stringify({ token, scope, exp: Date.now() + (Number(expiresIn || 3600) - 60) * 1000 }));
 
   // iPhone/iPad の Safari と「ホーム画面に追加」したアプリはポップアップでのログインが不安定なため、
   // Googleのログイン画面へ移動して戻ってくる方式を使う
@@ -128,12 +129,12 @@ const Drive = (() => {
   }
   function preload() { if (!usesRedirect()) loadScript(GIS).catch(() => {}); }
 
-  function redirectSignIn(consent) {
+  function redirectSignIn(consent, share) {
     const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
     localStorage.setItem(STATE_KEY, JSON.stringify({ state, clientId, at: Date.now() }));
     const q = new URLSearchParams({
       client_id: clientId, redirect_uri: redirectUri(), response_type: 'token',
-      scope: SCOPE, state, include_granted_scopes: 'true',
+      scope: share ? `${SCOPE} ${SHARE_SCOPE}` : SCOPE, state, include_granted_scopes: 'true',
     });
     if (consent) q.set('prompt', 'consent');
     location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + q;
@@ -152,23 +153,25 @@ const Drive = (() => {
     if (p.get('error')) return { error: p.get('error') === 'access_denied' ? 'ログインがキャンセルされました' : 'Googleログインに失敗しました：' + p.get('error') };
     const scope = p.get('scope');
     if (scope && !scope.includes('drive.appdata')) return { error: 'Googleドライブへのアクセスが許可されませんでした。もう一度ログインしてチェックを入れてください' };
-    saveToken(p.get('access_token'), p.get('expires_in'));
+    saveToken(p.get('access_token'), p.get('expires_in'), scope || '');
     return { ok: true, clientId: saved.clientId };
   }
 
   // ログイン。PCはポップアップ（開けなければ画面移動型に切り替え）、iPhoneは画面移動型
-  function signIn(consent = false) {
-    if (usesRedirect() || !window.google?.accounts?.oauth2) return redirectSignIn(consent);
+  // share=true：ゲストページ用の共有の許可も一緒にもらう
+  function signIn(consent = false, share = false) {
+    if (usesRedirect() || !window.google?.accounts?.oauth2) return redirectSignIn(consent, share);
     return new Promise((resolve, reject) => {
       tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: clientId, scope: SCOPE,
+        client_id: clientId, scope: share ? `${SCOPE} ${SHARE_SCOPE}` : SCOPE, include_granted_scopes: true,
         callback: r => {
           if (r.error) return reject(new Error('Googleログインに失敗しました：' + r.error));
-          saveToken(r.access_token, r.expires_in);
+          saveToken(r.access_token, r.expires_in, r.scope || '');
+          if (share && !(r.scope || '').includes('drive.file')) return reject(new Error('レシート画像を共有する許可が得られませんでした。もう一度お試しください'));
           resolve(r.access_token);
         },
         error_callback: e => {
-          if (e.type === 'popup_failed_to_open') return void redirectSignIn(consent);
+          if (e.type === 'popup_failed_to_open') return void redirectSignIn(consent, share);
           reject(new Error(e.type === 'popup_closed' ? 'ログインがキャンセルされました' : 'Googleログインに失敗しました：' + (e.message || e.type)));
         },
       });
@@ -208,9 +211,39 @@ const Drive = (() => {
     ]);
     return (await req(`${UP}?uploadType=multipart&fields=id`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body })).json();
   }
+  // ---- ゲストページ用の共有画像（通常のドライブ内の専用フォルダ。リンクを知っている人が閲覧可） ----
+  const GUEST_KEY = 'kakeiboGuest';
+  async function guestFolder() {
+    const q = new URLSearchParams({ q: `appProperties has { key='${GUEST_KEY}' and value='folder' } and trashed=false`, fields: 'files(id)', spaces: 'drive' });
+    const j = await (await req(`${API}?${q}`)).json();
+    if (j.files?.length) return j.files[0].id;
+    const r = await req(`${API}?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'マイ会計簿 ゲストページ用（共有中のレシート）', mimeType: 'application/vnd.google-apps.folder', appProperties: { [GUEST_KEY]: 'folder' } }) });
+    return (await r.json()).id;
+  }
+  async function shareFile(name, blob, folderId) {
+    const meta = { name, parents: [folderId], appProperties: { [GUEST_KEY]: 'file' } };
+    const b = 'kakeibo' + Math.random().toString(36).slice(2);
+    const body = new Blob([
+      `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`,
+      `--${b}\r\nContent-Type: ${blob.type || 'application/octet-stream'}\r\n\r\n`, blob, `\r\n--${b}--`,
+    ]);
+    const { id } = await (await req(`${UP}?uploadType=multipart&fields=id`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body })).json();
+    await req(`${API}/${id}/permissions?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'reader', type: 'anyone' }) });
+    return id;
+  }
+  async function sharedExists(id) {
+    try { const j = await (await req(`${API}/${id}?fields=id,trashed`)).json(); return !j.trashed; } catch (err) { if (err.auth) throw err; return false; }
+  }
+  async function removeAllShared() {
+    const q = new URLSearchParams({ q: `appProperties has { key='${GUEST_KEY}' and value='folder' } and trashed=false`, fields: 'files(id)', spaces: 'drive' });
+    const j = await (await req(`${API}?${q}`)).json();
+    for (const f of j.files || []) await req(`${API}/${f.id}`, { method: 'DELETE' }); // フォルダごと削除（中の画像も消える）
+    return (j.files || []).length;
+  }
   const update = (id, blob) => req(`${UP}/${id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': blob.type }, body: blob });
   const remove = id => req(`${API}/${id}`, { method: 'DELETE' });
-  return { init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, list, download, create, update, remove };
+  return { init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, canShare, list, download, create, update, remove, guestFolder, shareFile, sharedExists, removeAllShared };
 })();
 
 // ---------- 同期の実行 ----------

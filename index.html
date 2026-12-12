@@ -194,6 +194,8 @@
         <button id="sync-disconnect" class="secondary" hidden>同期を停止</button>
       </div>
       <p id="sync-info" class="hint"></p>
+      <p class="hint">ゲストページに載せたレシート画像は、Googleドライブの「マイ会計簿 ゲストページ用（共有中のレシート）」フォルダに、リンクを知っている人が見られる形で保存されます。
+        <button type="button" id="guest-unshare" class="small secondary">共有したレシート画像をすべて削除</button></p>
       <details class="hint"><summary>クライアントIDの取得方法（最初に1回だけ）</summary>
         <ol>
           <li><a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud コンソール</a>で新しいプロジェクトを作成（名前は「kakeibo」など）</li>
@@ -255,7 +257,8 @@
     <div class="row"><span>人数で割る</span><span><input name="split" type="number" min="1" max="99" value="1" style="width:5em"> 人で割る</span></div>
     <div class="row"><span>請求金額（円）</span><span class="dt"><input name="amount" inputmode="numeric" class="amt" style="width:9em"><button type="button" id="guest-auto" class="small secondary">自動計算に戻す</button></span></div>
     <div class="row"><span>メッセージ</span><textarea name="msg" rows="3" placeholder="お支払い方法など（省略可）"></textarea></div>
-    <div class="row"><span>載せる項目</span><span><label class="inline"><input type="checkbox" name="showCat" checked> カテゴリ</label>　<label class="inline"><input type="checkbox" name="showMemo"> メモ</label></span></div>
+    <div class="row"><span>載せる項目</span><span><label class="inline"><input type="checkbox" name="showItems" checked> 品名</label>　<label class="inline"><input type="checkbox" name="showCat" checked> カテゴリ</label>　<label class="inline"><input type="checkbox" name="showMemo"> メモ</label></span></div>
+    <div class="row"><span>レシート</span><span><label class="inline"><input type="checkbox" name="showReceipt"> レシート画像を載せる</label><br><span class="hint" id="guest-img-hint"></span></span></div>
     <div class="toolbar"><button type="submit">ページを作成</button><button type="button" class="secondary" id="guest-cancel">閉じる</button></div>
     <div id="guest-result" hidden>
       <p class="ok">ゲストページを作成しました。リンクを相手に送ってください。</p>

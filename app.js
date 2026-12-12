@@ -485,7 +485,48 @@ const Guest = {
     this.recalc();
     $('#guest-summary').textContent = `チェックした ${this.items.length}件（${this.items[0]?.date} 〜 ${this.items.at(-1)?.date}）　合計 ${yen(this.total)}`;
     $('#guest-result').hidden = true;
+    // レシート画像はGoogleドライブ経由で見せるので、同期を設定している場合だけ選べる
+    const withFile = this.items.some(t => t.fileId);
+    f.showReceipt.disabled = true; f.showReceipt.checked = false;
+    $('#guest-img-hint').textContent = withFile ? '確認中…' : '（レシートが添付された取引はありません）';
+    if (withFile) Sync.enabled().then(async on => {
+      const c = await Sync.cfg();
+      if (on && c?.clientId) { Drive.setClient(c.clientId); Drive.preload(); }
+      f.showReceipt.disabled = !on; f.showReceipt.checked = on;
+      $('#guest-img-hint').textContent = on
+        ? 'あなたのGoogleドライブの専用フォルダに保存し、リンクを知っている人が見られる形で共有します'
+        : 'Googleドライブ同期を設定すると載せられます';
+    });
     $('#guest-dlg').showModal();
+  },
+  // 共有用に画像を小さくする（PDFはそのまま）
+  async shrinkForShare(file) {
+    if (file.type === 'application/pdf' || !/^image\//.test(file.type || 'image/')) return file.blob;
+    const img = await createImageBitmap(file.blob);
+    const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); img.close?.();
+    return new Promise(r => c.toBlob(r, 'image/jpeg', 0.8));
+  },
+  // チェックした取引のレシート画像を共有フォルダに置く。戻り値：{ 端末内のファイルID: ドライブのファイルID }
+  async shareReceipts(btn) {
+    const targets = [...new Map(this.items.filter(t => t.fileId).map(t => [t.fileId, t])).values()];
+    const map = await DB.getMeta('guestShared', {}), out = {};
+    let folder = null;
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      btn.textContent = `レシート画像を準備中… ${i + 1}/${targets.length}`;
+      if (map[t.fileId] && await Drive.sharedExists(map[t.fileId])) { out[t.fileId] = map[t.fileId]; continue; } // 共有済みなら使い回す
+      const file = await DB.get('files', t.fileId) || await Sync.fetchAttachment(t.fileId);
+      if (!file) continue;
+      const blob = await this.shrinkForShare(file);
+      folder ||= await Drive.guestFolder();
+      const ext = blob.type === 'application/pdf' ? 'pdf' : 'jpg';
+      map[t.fileId] = await Drive.shareFile(`レシート_${t.date}_${(t.payee || '').slice(0, 30)}.${ext}`, blob, folder);
+      out[t.fileId] = map[t.fileId];
+      await DB.setMeta('guestShared', map);
+    }
+    return out;
   },
   recalc() {
     const f = $('#guest-form'), n = Math.max(1, Math.min(99, parseInt(f.split.value, 10) || 1));
@@ -496,6 +537,13 @@ const Guest = {
     const amount = Parsers.parseYen(f.amount.value);
     if (amount == null || amount <= 0) return toast('請求金額を正しく入力してください');
     const n = Math.max(1, Math.min(99, parseInt(f.split.value, 10) || 1));
+    let shared = {};
+    if (f.showReceipt.checked && !f.showReceipt.disabled) {
+      const btn = $('#guest-form button[type=submit]'); btn.disabled = true;
+      try { shared = await this.shareReceipts(btn); }
+      catch (err) { console.error(err); return toast(err.message); }
+      finally { btn.disabled = false; btn.textContent = 'ページを作成'; }
+    }
     const data = {
       v: 1, title: f.title.value.trim() || 'ご請求', to: f.to.value.trim(), from: f.from.value.trim(), msg: f.msg.value.trim(),
       issued: today(), split: n, total: this.total, amount,
@@ -503,6 +551,8 @@ const Guest = {
         d: t.date, t: normTime(t.time), p: t.payee || (t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : ''),
         c: f.showCat.checked ? (t.category || '') : '', m: f.showMemo.checked ? (t.memo || '') : '',
         a: t.kind === 'income' ? -t.amount : t.amount,
+        n: f.showItems.checked && t.items?.some(i => i.name) ? t.items.filter(i => i.name).map(i => [i.name, Number.isFinite(i.price) ? i.price : null]) : undefined,
+        r: shared[t.fileId] || undefined,
       })),
     };
     const url = new URL('guest.html', location.href).href.split('#')[0] + '#' + await packGuest(data);
@@ -514,7 +564,30 @@ const Guest = {
   },
 };
 document.addEventListener('click', e => { if (e.target.id === 'guest-new') Guest.open(); });
-$('#guest-form').addEventListener('submit', e => { e.preventDefault(); Guest.create(); });
+$('#guest-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const f = e.target;
+  // 共有の許可がまだなら、押した直後にGoogleの許可画面を出す（待ち処理の後だとブラウザに止められる）
+  if (f.showReceipt.checked && !f.showReceipt.disabled && !Drive.canShare()) {
+    if (Drive.usesRedirect()) toast('Googleの許可画面に移動します。戻ったら、もう一度ゲストページを作成してください');
+    Drive.signIn(false, true).then(() => Guest.create(), err => toast(err.message));
+    return;
+  }
+  Guest.create();
+});
+// 共有したレシート画像をまとめて削除（作成済みのゲストページでは画像が表示されなくなる）
+$('#guest-unshare').addEventListener('click', async () => {
+  const c = await Sync.cfg();
+  if (!c?.clientId) return toast('Googleドライブ同期が設定されていません');
+  if (!confirm('ゲストページ用に共有したレシート画像を、Googleドライブからすべて削除します。\n作成済みのゲストページでは画像が表示されなくなります（品名・金額は残ります）。よろしいですか？')) return;
+  Drive.setClient(c.clientId);
+  try {
+    if (!Drive.canShare()) await Drive.signIn(false, true);
+    const n = await Drive.removeAllShared();
+    await DB.setMeta('guestShared', {});
+    toast(n ? '共有していたレシート画像を削除しました' : '共有中のレシート画像はありません');
+  } catch (err) { toast(err.message); }
+});
 $('#guest-form').split.addEventListener('input', () => Guest.recalc());
 $('#guest-form').amount.addEventListener('input', () => { Guest.touched = true; });
 $('#guest-form').amount.addEventListener('blur', e => { const v = Parsers.parseYen(e.target.value); if (v != null) e.target.value = Math.abs(v).toLocaleString('ja-JP'); });

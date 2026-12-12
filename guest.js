@@ -1,11 +1,14 @@
 // ===== ゲストページ（請求ページ） =====
 // 会計簿で作成したリンクの「#」以降に入っている内容を表示するだけのページ。
-// データの読み書き・外部への通信は行わない。
+// レシート画像は、作成者のGoogleドライブで共有された画像を表示する。データの書き込み・送信は行わない。
 (async () => {
   const main = document.getElementById('g');
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const yen = n => (n < 0 ? '−' : '') + '¥' + Math.abs(Math.round(Number(n) || 0)).toLocaleString('ja-JP');
   const jpDate = d => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || ''); return m ? `${+m[1]}年${+m[2]}月${+m[3]}日` : esc(d); };
+  const driveId = id => (/^[\w-]{10,200}$/.test(id || '') ? id : '');
+  const imgUrl = id => `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w1600`;
+  const viewUrl = id => `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
 
   async function unpack(s) {
     const m = /^([jz])\.([A-Za-z0-9_-]+)$/.exec(s || '');
@@ -31,7 +34,22 @@
 
   const items = Array.isArray(d.items) ? d.items : [];
   const showCat = items.some(i => i.c), showMemo = items.some(i => i.m);
+  const cols = showCat ? 5 : 4;
+  const anyDetail = items.some(i => (Array.isArray(i.n) && i.n.length) || driveId(i.r));
   document.title = d.title || 'ご請求';
+
+  const detail = i => {
+    const list = Array.isArray(i.n) ? i.n.filter(x => Array.isArray(x) && x[0]) : [];
+    const rid = driveId(i.r);
+    if (!list.length && !rid) return '';
+    return `<div class="slide"><div class="inner"><div class="detail-box">
+      ${list.length ? `<div class="goods"><div class="sub">品名（${list.length}点）</div><ul>${list.map(([name, price]) =>
+        `<li><span>${esc(name)}</span>${price != null ? `<span class="num">${yen(price)}</span>` : ''}</li>`).join('')}</ul></div>` : ''}
+      ${rid ? `<figure class="receipt"><img data-src="${imgUrl(rid)}" data-view="${viewUrl(rid)}" alt="レシート画像" decoding="async">
+        <figcaption>タップで拡大　<a href="${viewUrl(rid)}" target="_blank" rel="noopener noreferrer">Googleドライブで開く</a></figcaption></figure>` : ''}
+    </div></div></div>`;
+  };
+
   main.innerHTML = `
     <header>
       <h1>${esc(d.title || 'ご請求')}</h1>
@@ -46,18 +64,67 @@
     </section>
     ${d.msg ? `<section class="msg">${esc(d.msg).replace(/\n/g, '<br>')}</section>` : ''}
     <section>
-      <h2>内訳（${items.length}件）</h2>
+      <div class="list-head"><h2>内訳（${items.length}件）</h2>
+        ${anyDetail ? '<button type="button" class="ghost" id="toggle-all">すべて開く</button>' : ''}</div>
+      ${anyDetail ? '<p class="tip">行をタップすると、品名とレシートが表示されます</p>' : ''}
       <table>
-        <thead><tr><th>日付</th><th>内容</th>${showCat ? '<th>区分</th>' : ''}<th class="num">金額</th></tr></thead>
-        <tbody>${items.map(i => `<tr>
-          <td class="date">${esc(i.d)}${i.t ? `<br><span class="muted">${esc(i.t)}</span>` : ''}</td>
-          <td>${esc(i.p) || '<span class="muted">—</span>'}${showMemo && i.m ? `<div class="muted small">${esc(i.m)}</div>` : ''}</td>
-          ${showCat ? `<td>${esc(i.c)}</td>` : ''}
-          <td class="num">${yen(i.a)}</td></tr>`).join('')}</tbody>
-        <tfoot><tr><th colspan="${showCat ? 3 : 2}">合計</th><th class="num">${yen(d.total)}</th></tr></tfoot>
+        <thead><tr><th>日付</th><th>内容</th>${showCat ? '<th>区分</th>' : ''}<th class="num">金額</th><th class="chev-col"></th></tr></thead>
+        <tbody>${items.map((i, k) => {
+          const det = detail(i);
+          return `<tr class="row${det ? ' has' : ''}" ${det ? `data-k="${k}" tabindex="0" role="button" aria-expanded="false"` : ''}>
+            <td class="date">${esc(i.d)}${i.t ? `<br><span class="muted">${esc(i.t)}</span>` : ''}</td>
+            <td>${esc(i.p) || '<span class="muted">—</span>'}${showMemo && i.m ? `<div class="muted small">${esc(i.m)}</div>` : ''}
+              ${det ? `<div class="badges">${Array.isArray(i.n) && i.n.length ? `<span class="b">品名 ${i.n.length}点</span>` : ''}${driveId(i.r) ? '<span class="b">🧾 レシート</span>' : ''}</div>` : ''}</td>
+            ${showCat ? `<td>${esc(i.c)}</td>` : ''}
+            <td class="num">${yen(i.a)}</td>
+            <td class="chev-col">${det ? '<span class="chev" aria-hidden="true"></span>' : ''}</td></tr>
+          ${det ? `<tr class="detail" id="det-${k}"><td colspan="${cols}">${det}</td></tr>` : ''}`;
+        }).join('')}</tbody>
+        <tfoot><tr><th colspan="${cols - 2}">合計</th><th class="num">${yen(d.total)}</th><th></th></tr></tfoot>
       </table>
     </section>
     ${d.from ? `<p class="from">${esc(d.from)}</p>` : ''}
-    <p class="noprint"><button type="button" id="print">印刷・PDFで保存</button></p>`;
+    <p class="noprint"><button type="button" id="print">印刷・PDFで保存</button></p>
+    <div id="lightbox" class="lightbox" hidden><img alt="レシート画像（拡大）"><button type="button" class="close" aria-label="閉じる">×</button></div>`;
+
+  // 画像は開いたときに初めて読み込む。共有直後は画像の準備に数秒かかることがあるので少し待って読み直す
+  const loadImg = img => {
+    if (!img || img.src) return;
+    let tries = 0;
+    img.onerror = () => {
+      if (++tries <= 3) return setTimeout(() => { img.src = img.dataset.src + '&r=' + tries; }, 1500 * tries);
+      img.closest('figure').replaceWith(Object.assign(document.createElement('p'), { className: 'muted small', innerHTML: `画像を表示できませんでした。<a href="${img.dataset.view}" target="_blank" rel="noopener noreferrer">Googleドライブで開く</a>` }));
+    };
+    img.src = img.dataset.src;
+  };
+  const setOpen = (row, open) => {
+    const det = document.getElementById('det-' + row.dataset.k);
+    row.classList.toggle('open', open); det.classList.toggle('open', open);
+    row.setAttribute('aria-expanded', open);
+    if (open) loadImg(det.querySelector('img[data-src]'));
+  };
+  main.querySelectorAll('tr.row.has').forEach(row => {
+    const toggle = () => setOpen(row, !row.classList.contains('open'));
+    row.addEventListener('click', e => { if (!e.target.closest('a')) toggle(); });
+    row.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+  });
+  const all = document.getElementById('toggle-all');
+  all?.addEventListener('click', () => {
+    const rows = [...main.querySelectorAll('tr.row.has')], open = !rows.every(r => r.classList.contains('open'));
+    rows.forEach(r => setOpen(r, open));
+    all.textContent = open ? 'すべて閉じる' : 'すべて開く';
+  });
+
+  // レシートをタップすると全画面で拡大
+  const lb = document.getElementById('lightbox'), lbImg = lb.querySelector('img');
+  main.addEventListener('click', e => {
+    const img = e.target.closest('figure.receipt img');
+    if (!img || !img.src) return;
+    lbImg.src = img.src; lb.hidden = false;
+    requestAnimationFrame(() => lb.classList.add('show'));
+  });
+  const closeLb = () => { lb.classList.remove('show'); setTimeout(() => { lb.hidden = true; }, 200); };
+  lb.addEventListener('click', closeLb);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !lb.hidden) closeLb(); });
   document.getElementById('print').addEventListener('click', () => print());
 })();
