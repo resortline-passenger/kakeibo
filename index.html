@@ -158,25 +158,28 @@
       <button id="cat-save">カテゴリを保存</button>
     </div>
     <div class="panel" id="ai-panel">
-      <h2>AI読み取り（Claude）</h2>
-      <p class="hint">レシート画像・PDFを Anthropic 社の AI「Claude」に送って、日付・合計・店名・支払方法・品目を読み取ります。撮影したレシートは「未解析の箱」に溜めておき、まとめて解析できます。</p>
+      <h2>AI読み取り（自宅PC）</h2>
+      <p class="hint">レシートは「未解析の箱」に溜まり、Googleドライブ経由で自宅PCに届きます。自宅PCで動くAI（Ollama）がまとめて読み取り、結果はスマホにも同期されます。レシート画像は自分のGoogleドライブと自宅PC以外には送られません。</p>
+      <label class="check"><input type="checkbox" id="ai-boxmode"> レシートを未解析の箱に溜める（全端末共通。オフにすると、その場で端末内の簡易読み取り）</label>
+      <h3>この端末でAI解析する（自宅PCのみ）</h3>
+      <label class="check"><input type="checkbox" id="ai-enabled"> この端末でAI解析する（Ollamaが入っているPCでだけオン）</label>
       <div class="toolbar">
-        <label style="flex:1 1 280px">APIキー <input id="ai-key" type="password" autocomplete="off" style="width:100%"></label>
-        <label>モデル <select id="ai-model"></select></label>
+        <label style="flex:1 1 240px">OllamaのURL <input id="ai-url" style="width:100%" placeholder="http://localhost:11434"></label>
+        <label style="flex:1 1 160px">モデル <input id="ai-model" style="width:100%" placeholder="qwen2.5vl:7b"></label>
       </div>
       <div class="toolbar">
         <button id="ai-save">保存</button>
-        <button id="ai-clear" class="secondary" hidden>APIキーを削除</button>
+        <button id="ai-test" class="secondary">接続テスト</button>
         <span class="hint">状態：<span id="ai-status"></span></span>
       </div>
-      <details class="hint"><summary>APIキーの取得方法・料金・注意点</summary>
+      <details class="hint"><summary>自宅PCの準備（最初に1回だけ）</summary>
         <ol>
-          <li><a href="https://platform.claude.com/" target="_blank" rel="noopener">Claude Console</a> にログイン（claude.ai とは別のアカウントです）</li>
-          <li>「Billing」でクレジットを購入（最低購入額あり）</li>
-          <li>「API Keys」で新しいキーを作成し、上の欄に貼り付けて保存</li>
+          <li><a href="https://ollama.com/download" target="_blank" rel="noopener">Ollama</a> をインストール</li>
+          <li>コマンドで <code>ollama pull qwen2.5vl:7b</code> を実行してモデルを入れる（約6GB）</li>
+          <li>公開版（github.io）から使う場合は、環境変数 <code>OLLAMA_ORIGINS</code> に <code>https://resortline-passenger.github.io</code> を設定してOllamaを再起動</li>
+          <li>この画面で「この端末でAI解析する」をオンにして「接続テスト」</li>
         </ol>
-        <p><b>料金の目安（1枚あたり）：</b>Opus 5.5 で約3〜6円、Haiku 5.5 で約0.1〜0.3円（画像の大きさや品目数で変わります）。</p>
-        <p><b>注意：</b>レシート画像は解析のため Anthropic 社に送信されます。APIキーはこの端末のブラウザ内にだけ保存され、Googleドライブには同期しません（PCとスマホそれぞれで登録してください）。キーが漏れると他人に使われる恐れがあるので、使わなくなったら Console で無効にしてください。</p>
+        <p>ブラウザから「ローカルネットワークへのアクセス」の許可を求められたら許可してください。</p>
       </details>
     </div>
     <div class="panel" id="sync-panel">

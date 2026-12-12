@@ -130,3 +130,6 @@ details ol { padding-left: 1.4em; line-height: 1.8; }
 .pst.analyzing { background: var(--accent); } .pst.error { background: var(--err); }
 .pdel { position: absolute; right: 6px; top: 6px; padding: 0 7px !important; background: #fff; }
 .perr { font-size: 11px; color: var(--err); margin-top: 4px; line-height: 1.3; }
+
+label.check{display:block;margin:6px 0}
+.pgrid > p{grid-column:1/-1}

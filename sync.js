@@ -3,7 +3,7 @@
 // ドライブの通常のファイル一覧には表示されず、このアプリ以外からは読めません。
 
 // ---------- 統合ロジック（純粋関数） ----------
-// state = { tx:[], accounts:[], accountsAt, cats, catsAt, recons:{}, tomb:{ tx:{id:ts}, acct:{id:ts} } }
+// state = { tx:[], accounts:[], accountsAt, cats, catsAt, recons:{}, pending:[], aiCfg, aiCfgAt, tomb:{ tx:{id:ts}, acct:{id:ts}, pend:{id:ts} } }
 const SyncCore = (() => {
   const maxMerge = (a = {}, b = {}) => {
     const o = { ...a };
@@ -13,7 +13,7 @@ const SyncCore = (() => {
 
   function merge(L, R, now = Date.now()) {
     if (!R) R = { tx: [], accounts: [], accountsAt: 0, cats: null, catsAt: 0, recons: {}, tomb: {} };
-    const tomb = { tx: maxMerge(L.tomb?.tx, R.tomb?.tx), acct: maxMerge(L.tomb?.acct, R.tomb?.acct) };
+    const tomb = { tx: maxMerge(L.tomb?.tx, R.tomb?.tx), acct: maxMerge(L.tomb?.acct, R.tomb?.acct), pend: maxMerge(L.tomb?.pend, R.tomb?.pend) };
 
     // 取引：同じIDは更新日時が新しい方を採用
     const map = new Map();
@@ -34,6 +34,14 @@ const SyncCore = (() => {
       if (byExt.has(t.extId)) { map.delete(t.id); tomb.tx[t.id] = Math.max(now, t.updatedAt || 0); }
       else byExt.set(t.extId, t.id);
     }
+
+    // 未解析の箱：IDごとに更新日時の新しい方。登録・破棄されたものは除く
+    const pmap = new Map();
+    const pAt = p => p.updatedAt || p.addedAt || 0;
+    for (const p of L.pending || []) pmap.set(p.id, p);
+    for (const p of R.pending || []) { const m = pmap.get(p.id); if (!m || pAt(p) > pAt(m)) pmap.set(p.id, p); }
+    for (const [id, ts] of Object.entries(tomb.pend)) { const p = pmap.get(id); if (p && ts >= pAt(p)) pmap.delete(id); }
+    for (const t of map.values()) if (t.extId?.startsWith('pend:')) pmap.delete(t.extId.slice(5));
 
     // 口座：IDごとに更新日時の新しい方。片方にしかない口座は削除記録がなければ残す
     const acc = new Map();
@@ -74,13 +82,16 @@ const SyncCore = (() => {
 
     // 180日より古い削除記録は整理
     const limit = now - 180 * 86400000;
-    for (const k of ['tx', 'acct']) for (const [id, ts] of Object.entries(tomb[k])) if (ts < limit) delete tomb[k][id];
+    for (const k of ['tx', 'acct', 'pend']) for (const [id, ts] of Object.entries(tomb[k])) if (ts < limit) delete tomb[k][id];
 
     return {
       tx: [...map.values()],
       accounts: [...acc.values()],
       accountsAt: Math.max(L.accountsAt || 0, R.accountsAt || 0),
       cats, catsAt, recons, tomb,
+      pending: [...pmap.values()],
+      aiCfg: (R.aiCfgAt || 0) > (L.aiCfgAt || 0) ? R.aiCfg : (L.aiCfg || R.aiCfg || null),
+      aiCfgAt: Math.max(L.aiCfgAt || 0, R.aiCfgAt || 0),
     };
   }
   return { merge };
@@ -215,12 +226,14 @@ const Sync = (() => {
   async function enabled() { const c = await cfg(); return !!(c && c.clientId && c.enabled); }
 
   async function localState() {
-    const [acc, cats, recons, tomb] = await Promise.all(['accounts', 'cats', 'recons', 'tombstones'].map(k => DB.getMetaRec(k)));
+    const [acc, cats, recons, tomb, aiCfg] = await Promise.all(['accounts', 'cats', 'recons', 'tombstones', 'aiCfg'].map(k => DB.getMetaRec(k)));
     return {
       tx: await DB.all('tx'),
       accounts: acc?.value || [], accountsAt: acc?.updatedAt || 0,
       cats: cats?.value || null, catsAt: cats?.updatedAt || 0,
       recons: recons?.value || {}, tomb: tomb?.value || { tx: {}, acct: {} },
+      pending: await DB.all('pending'),
+      aiCfg: aiCfg?.value || null, aiCfgAt: aiCfg?.updatedAt || 0,
     };
   }
 
@@ -237,7 +250,12 @@ const Sync = (() => {
     const mergedIds = new Set(merged.tx.map(t => t.id));
     const put = merged.tx.filter(t => { const m = localMap.get(t.id); return !m || (m.updatedAt || 0) !== (t.updatedAt || 0); });
     const del = local.tx.filter(t => !mergedIds.has(t.id));
-    const changed = put.length + del.length > 0 ||
+    const lp = new Map(local.pending.map(p => [p.id, p]));
+    const mp = new Set(merged.pending.map(p => p.id));
+    const pPut = merged.pending.filter(p => { const m = lp.get(p.id); return !m || JSON.stringify(m) !== JSON.stringify(p); });
+    const pDel = local.pending.filter(p => !mp.has(p.id));
+    const pendingChanged = pPut.length + pDel.length > 0 || (merged.aiCfgAt || 0) !== (local.aiCfgAt || 0);
+    const changed = put.length + del.length > 0 || pendingChanged ||
       JSON.stringify([local.accounts, local.cats, local.recons]) !== JSON.stringify([merged.accounts, merged.cats, merged.recons]);
     await DB.silently(async () => {
       if (put.length) await DB.putMany('tx', put);
@@ -246,10 +264,13 @@ const Sync = (() => {
       if (merged.cats) await DB.setMeta('cats', merged.cats, merged.catsAt);
       await DB.setMeta('recons', merged.recons);
       await DB.setMeta('tombstones', merged.tomb);
+      for (const p of pPut) await DB.put('pending', p);
+      for (const p of pDel) await DB.del('pending', p.id);
+      if (merged.aiCfg) await DB.setMeta('aiCfg', merged.aiCfg, merged.aiCfgAt);
     });
 
     // 添付ファイル：この端末にしかないものをアップロード、どの取引にも使われていないものは削除
-    const usedFiles = new Set(merged.tx.map(t => t.fileId).filter(Boolean));
+    const usedFiles = new Set([...merged.tx, ...merged.pending].map(t => t.fileId).filter(Boolean));
     const remoteAtt = new Map(files.filter(f => f.name.startsWith(ATT)).map(f => [f.appProperties?.fileId || f.name.slice(ATT.length), f]));
     const localFiles = await DB.all('files');
     let up = 0;
@@ -270,7 +291,7 @@ const Sync = (() => {
 
     await DB.setMeta('lastSync', Date.now());
     setStatus({ state: 'ok', at: Date.now(), msg: '' });
-    return { changed, received: put.filter(t => !localMap.has(t.id)).length, removed: del.length };
+    return { changed, pendingChanged, received: put.filter(t => !localMap.has(t.id)).length, removed: del.length };
   }
 
   // interactive=true はボタン操作から（必要ならログイン画面を出せる）

@@ -56,10 +56,10 @@ const DB = (() => {
   }
 
   // 変更通知（同期用）。silent 中は通知しない（同期で取り込んだ変更が再同期を起こさないように）
-  const SYNCED_META = ['accounts', 'cats', 'recons', 'tombstones'];
+  const SYNCED_META = ['accounts', 'cats', 'recons', 'tombstones', 'aiCfg'];
   let listener = null, silent = 0;
   const notify = (name, key) => {
-    if (silent || !listener || name === 'pending') return;
+    if (silent || !listener) return;
     if (name === 'meta' && !SYNCED_META.includes(key)) return;
     listener(name);
   };

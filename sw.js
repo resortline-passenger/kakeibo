@@ -1,5 +1,5 @@
 // オフライン対応用 Service Worker
-const VERSION = 'v7';
+const VERSION = 'v8';
 const APP = 'kakeibo-app-' + VERSION;
 const LIB = 'kakeibo-lib-v1';
 const SHELL = ['./', 'index.html', 'style.css', 'db.js', 'parsers.js', 'sync.js', 'ai.js', 'app.js', 'manifest.webmanifest',
@@ -30,7 +30,7 @@ self.addEventListener('fetch', e => {
     }));
   } else if (url.origin === location.origin) {
     // アプリ本体：ネット優先（更新をすぐ反映）、つながらなければキャッシュ
-    e.respondWith(fetch(req).then(res => {
+    e.respondWith(fetch(req.mode === 'navigate' ? req.url : req, { cache: 'no-cache' }).then(res => {
       if (res.ok) caches.open(APP).then(c => c.put(req, res.clone()));
       return res;
     }).catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('index.html'))));
