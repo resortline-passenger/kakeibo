@@ -182,3 +182,4 @@ form .row:has(.hint) { align-items: start; }
 .guest-dlg .dt { flex-wrap: wrap; }
 form .row > * { min-width: 0; }
 @media (max-width: 720px) { form .row .dt input[type=time] { width: 6.5em; } }
+#view-entry .panel { margin-left: auto; margin-right: auto; }

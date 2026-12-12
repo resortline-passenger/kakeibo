@@ -656,9 +656,8 @@ function openEntry(tx) {
     },
   });
   $('#entry-form').replaceWith(f); f.id = 'entry-form';
-  if (editing) { $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-entry')); $$('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === 'entry')); }
+  if (editing) { $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-entry')); $$('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === 'list')); }
 }
-renderers.entry = () => openEntry(null);
 
 // ---------- レシート・PDF ----------
 async function receiptAdd(files) {
@@ -712,7 +711,6 @@ for (const id of ['#fab-camera', '#receipt-camera']) {
     e.preventDefault(); Cam.open();
   });
 }
-$('#fab-add').addEventListener('click', () => show('entry'));
 $('#receipt-camera').addEventListener('change', e => { receiptAdd(e.target.files); e.target.value = ''; });
 const dz = $('#receipt-drop');
 dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('over'); });

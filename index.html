@@ -22,7 +22,6 @@
   <nav id="tabs">
     <button data-view="dashboard" class="active">ホーム</button>
     <button data-view="list">取引一覧</button>
-    <button data-view="entry">手入力</button>
     <button data-view="receipt">レシート・PDF</button>
     <button data-view="paypay">PayPay</button>
     <button data-view="suica">Suica</button>
@@ -60,10 +59,10 @@
     <div class="tablewrap"><table id="list-table"></table></div>
   </section>
 
-  <!-- 手入力 -->
+  <!-- 取引の編集（取引一覧の「編集」から開く） -->
   <section id="view-entry" class="view">
     <div class="panel narrow">
-      <h2 id="entry-title">取引を追加</h2>
+      <h2 id="entry-title">取引を編集</h2>
       <form id="entry-form"></form>
     </div>
   </section>
@@ -240,7 +239,6 @@
 
 <div class="fab">
   <label class="btn" title="レシートを撮影">📷<input type="file" id="fab-camera" accept="image/*" capture="environment" hidden></label>
-  <button id="fab-add" title="手入力">＋</button>
 </div>
 
 <dialog id="modal">
