@@ -411,13 +411,22 @@ function payMatch(a, b) {
 }
 const hasRef = (t, prefix) => [t.extId, ...(t.refs || [])].some(r => (r || '').startsWith(prefix));
 const stampLabel = t => `${t.date.slice(5).replace('-', '/')}${normTime(t.time) ? ' ' + normTime(t.time) : ''} ${yen(t.amount)}`;
-function sealBadge(t) {
-  const st = sealState(t);
-  let h = t.source === 'paypay' && t.fileId ? '<span class="badge blue" title="PayPay履歴とレシートを同じ支払いとして1件にまとめています">＋レシート</span>' : '';
-  if (st === 'edited') h += '<span class="badge" title="レシートの読み取り間違いとして日時・金額を修正しました（修正履歴あり）">修正あり</span>';
-  if (st === 'tamper') h += '<span class="badge red" title="記録した決済時刻・金額と、今の内容が一致しません">⚠ 要確認</span>';
-  return h;
+// 決済時刻（タイムスタンプ）の状態：一覧の日時の下に表示する
+const TS_KIND = {
+  ok: { cls: 'ok', name: '確定' }, edited: { cls: 'edited', name: '修正あり' },
+  tamper: { cls: 'tamper', name: '要確認' }, none: { cls: 'none', name: '未確定' },
+};
+function tsInfo(t) {
+  const st = sealState(t) || 'none', s = t.seal;
+  const by = s ? (s.by === 'paypay' && t.fileId ? 'PayPay＋レシート' : SEAL_BY[s.by].replace('履歴', '')) : '';
+  const label = st === 'ok' ? `🔒 ${by}` : st === 'edited' ? `✎ 修正あり（${by}）` : st === 'tamper' ? '⚠ 要確認' : '未確定';
+  const title = st === 'ok' ? `${SEAL_BY[s.by]}の決済時刻 ${stampLabel(s)} で確定。日時・金額は変更できません${t.receiptRead ? `（レシートの読み取り ${stampLabel(t.receiptRead)}）` : ''}`
+    : st === 'edited' ? `レシートの読み取り間違いとして修正（元の読み取り ${stampLabel(t.edits[0].from)}）`
+    : st === 'tamper' ? '記録した決済時刻・金額と、今の内容が一致しません。編集画面で確認してください'
+    : '決済記録（PayPay履歴・Suica履歴・レシート）から登録していない取引です';
+  return { st, html: `<span class="ts ts-${TS_KIND[st].cls}" title="${esc(title)}">${esc(label)}</span>` };
 }
+let listTsFilter = '';
 // 以前に登録した取引にも封印を付ける（1回だけ）
 async function sealMigrate() {
   if (await DB.getMeta('sealV1', false)) return;
@@ -527,12 +536,20 @@ renderers.list = () => {
   cSel.innerHTML = '<option value="">（すべて）</option><option value="__transfer">（振替）</option>' + cats.map(c => `<option ${c === cVal ? 'selected' : ''}>${esc(c)}</option>`).join('');
   cSel.value = cVal;
   const m = $('#list-month').value, q = $('#list-q').value.trim().toLowerCase();
-  const rows = S.tx.filter(t =>
+  const base = S.tx.filter(t =>
     (!m || t.date.startsWith(m)) &&
     (!aVal || t.accountId === aVal || t.toAccountId === aVal) &&
     (!cVal || (cVal === '__transfer' ? t.kind === 'transfer' : t.category === cVal)) &&
     (!q || `${t.payee} ${t.memo} ${t.transit?.from ?? ''} ${t.transit?.to ?? ''}`.toLowerCase().includes(q))
   ).sort((a, b) => b.date.localeCompare(a.date) || normTime(b.time).localeCompare(normTime(a.time)) || b.createdAt - a.createdAt);
+  const cnt = { ok: 0, edited: 0, tamper: 0, none: 0 }, merged = base.filter(t => t.source === 'paypay' && t.fileId).length;
+  for (const t of base) cnt[sealState(t) || 'none']++;
+  const chip = (k, txt) => `<button type="button" class="tsf ts-${TS_KIND[k].cls}${listTsFilter === k ? ' on' : ''}" data-tsf="${k}" ${cnt[k] ? '' : 'disabled'}>${txt} <b>${cnt[k]}</b></button>`;
+  $('#list-ts').innerHTML = `<span class="tsbar-title">決済時刻の確定状況</span>`
+    + chip('ok', '🔒 確定') + (merged ? `<span class="muted small">（うちPayPay＋レシートを1件にまとめた支払い ${merged}件）</span>` : '')
+    + chip('edited', '✎ 修正あり') + chip('tamper', '⚠ 要確認') + chip('none', '未確定')
+    + (listTsFilter ? '<button type="button" class="link" data-tsf="">絞り込みを解除</button>' : '');
+  const rows = listTsFilter ? base.filter(t => (sealState(t) || 'none') === listTsFilter) : base;
   const inc = rows.filter(t => t.kind === 'income').reduce((s, t) => s + t.amount, 0);
   const exp = rows.filter(t => t.kind === 'expense').reduce((s, t) => s + t.amount, 0);
   $('#list-total').innerHTML = `${rows.length}件　収入 <span class="inc">${yen(inc)}</span>　支出 <span class="exp">${yen(exp)}</span>`;
@@ -544,7 +561,7 @@ renderers.list = () => {
       const cls = t.kind === 'income' ? 'inc' : t.kind === 'expense' ? 'exp' : 'muted';
       const ac = t.kind === 'transfer' ? `${esc(acctName(t.accountId))} → ${esc(acctName(t.toAccountId))}` : esc(acctName(t.accountId));
       const desc = [t.payee, t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : '', t.memo].filter(Boolean).map(esc).join(' / ');
-      return `<tr class="txrow"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span>${sealBadge(t)}</td>
+      return `<tr class="txrow"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}<br>${tsInfo(t).html}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
         <td class="c-acct">${ac}</td><td class="c-cat">${esc(t.category || '')}</td><td class="c-desc">${desc || '<span class="muted">（内容なし）</span>'}</td><td class="num c-amt ${cls}">${sign}${yen(t.amount)}</td>
         <td class="c-file">${t.fileId ? `<button class="link" data-file="${t.fileId}" title="添付を表示">📎</button>` : ''}</td>
         <td class="c-ops"><button class="small secondary" data-edit="${t.id}">編集</button> <button class="small secondary" data-del="${t.id}">削除</button></td></tr>`;
@@ -578,6 +595,10 @@ $('#list-table').addEventListener('change', e => {
 ['#list-month', '#list-account', '#list-cat'].forEach(s => $(s).addEventListener('change', renderers.list));
 $('#list-q').addEventListener('input', renderers.list);
 $('#list-all-months').addEventListener('click', () => { $('#list-month').value = ''; renderers.list(); });
+$('#list-ts').addEventListener('click', e => {
+  const b = e.target.closest('[data-tsf]'); if (!b) return;
+  listTsFilter = listTsFilter === b.dataset.tsf ? '' : b.dataset.tsf; renderers.list();
+});
 $('#list-table').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.file) showFile(b.dataset.file);

@@ -202,3 +202,15 @@ form .row > * { min-width: 0; }
 .gline .gl-b { grid-area: b; text-align: right; font-weight: 600; color: var(--accent); }
 .gline:not(.part) .gl-b { display: none; }
 .gline.part { background: #eff6ff; }
+/* 決済時刻（タイムスタンプ）の確定状況 */
+.ts { display: inline-block; margin-top: 2px; font-size: 11px; line-height: 1.5; padding: 0 7px; border-radius: 10px; white-space: nowrap; cursor: help; }
+.ts-ok { background: #ecfdf5; color: #047857; }
+.ts-edited { background: #fef9c3; color: #854d0e; }
+.ts-tamper { background: #fee2e2; color: #b91c1c; font-weight: 700; }
+.ts-none { background: #f3f4f6; color: #6b7280; }
+.tsbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 10px; font-size: 13px; }
+.tsbar-title { font-weight: 600; margin-right: 2px; }
+.tsbar .tsf { border: 1px solid transparent; border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.tsbar .tsf:disabled { opacity: .45; cursor: default; }
+.tsbar .tsf.on { border-color: currentColor; box-shadow: 0 0 0 1px currentColor inset; }
+@media (max-width: 720px) { #list-table .c-date .ts { margin-left: 4px; } #list-table .c-date br { display: none; } }
