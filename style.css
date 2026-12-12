@@ -148,8 +148,9 @@ dialog.cam::backdrop { background: #000; }
 .cam-done { min-width: 64px; }
 .cam-fallback { position: absolute; left: 50%; top: 45%; transform: translateX(-50%); }
 
-.dt { display: flex; gap: 6px; flex-wrap: wrap; }
-.dt input[type=time] { width: 7.5em; }
+.dt { display: flex; gap: 6px; align-items: center; }
+form .row .dt input[type=date] { flex: 1; min-width: 0; width: auto; }
+form .row .dt input[type=time] { width: 7.5em; flex: none; }
 #list-table .c-date { font-variant-numeric: tabular-nums; }
 
 /* 取引一覧のチェック・ゲストページ */
@@ -167,3 +168,17 @@ details.genres summary { cursor: pointer; font-size: 14px; }
 details.genres .g-sum { color: var(--muted, #64748b); }
 details.genres .g-row { margin-bottom: 6px; grid-template-columns: minmax(0, 1fr) 9em; }
 details.genres .g-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* チェックボックス・ラジオは横幅いっぱいにしない（文字が押し出されて変な所で改行するため） */
+form .row input[type=checkbox], form .row input[type=radio] { width: auto; flex: none; margin: 0; }
+label.inline { white-space: nowrap; }
+form .row > span:has(> label.inline) { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+form .row > span:has(> label.inline) > .hint { flex-basis: 100%; }
+form .row > span:has(> label.inline) > br { display: none; }
+/* 取引一覧：種別・口座・カテゴリは途中で改行しない */
+#list-table .c-kind, #list-table .c-acct, #list-table .c-cat { white-space: nowrap; }
+form .row:has(.hint) { align-items: start; }
+.nowrap { white-space: nowrap; }
+.guest-dlg .dt { flex-wrap: wrap; }
+form .row > * { min-width: 0; }
+@media (max-width: 720px) { form .row .dt input[type=time] { width: 6.5em; } }

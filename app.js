@@ -501,7 +501,7 @@ const Guest = {
     f.title.value = m ? `${m.slice(0, 4)}年${+m.slice(5)}月分のご請求` : 'ご請求';
     f.split.value = 1;
     this.recalc();
-    $('#guest-summary').textContent = `チェックした ${this.items.length}件（${this.items[0]?.date} 〜 ${this.items.at(-1)?.date}）　合計 ${yen(this.total)}`;
+    $('#guest-summary').innerHTML = `<span class="nowrap">チェックした ${this.items.length}件</span><span class="nowrap">（${esc(this.items[0]?.date)} 〜 ${esc(this.items.at(-1)?.date)}）</span>　<span class="nowrap">合計 ${yen(this.total)}</span>`;
     $('#guest-result').hidden = true;
     // レシート画像はGoogleドライブ経由で見せるので、同期を設定している場合だけ選べる
     const withFile = this.items.some(t => t.fileId);
