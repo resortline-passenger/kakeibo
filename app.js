@@ -207,6 +207,11 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
     <div class="row r-transit"><span>区間</span><span style="display:flex;gap:6px;align-items:center"><input name="from" placeholder="出発" style="width:45%"> → <input name="to" placeholder="到着" style="width:45%"></span></div>
     <div class="row r-transit"><span></span><label class="inline"><input type="checkbox" name="reimburse"> 精算対象（会社・取引先に請求する交通費）</label></div>
     <div class="row"><span>メモ</span><input name="memo"></div>
+    ${tx.items?.some(i => i.name) ? `<details class="genres">
+      <summary>品名（ゲストページでの表示）：<span class="g-sum"></span></summary>
+      <p class="muted small">ゲストページには右側の「ざっくり品名」が表示されます。空欄にすると、次にゲストページを作るとき自宅PCのAIが付け直します。</p>
+      ${tx.items.map((i, k) => i.name ? `<div class="row g-row"><span class="g-name" title="${esc(i.name)}">${esc(i.name)}</span><input name="genre-${k}" data-k="${k}" maxlength="20" placeholder="例：お茶・本" value="${esc(i.genre || '')}"></div>` : '').join('')}
+    </details>` : ''}
     ${withFile ? '<div class="row"><span>添付</span><input type="file" name="file" accept="image/*,application/pdf"></div>' : ''}
     <div class="warnmsg"></div>
     <div class="toolbar"><button type="submit">${submitLabel}</button>${onCancel ? '<button type="button" class="secondary cancel">キャンセル</button>' : ''}</div>`;
@@ -237,6 +242,12 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
     sync(true);
   }
   fill(tx);
+  const gSum = () => {
+    const s = $('.g-sum', f); if (!s) return;
+    const g = [...new Set($$('.g-row input', f).map(x => x.value.trim() || tx.items[x.dataset.k].name))];
+    s.textContent = g.join('・');
+  };
+  gSum(); f.addEventListener('input', e => { if (e.target.closest?.('.g-row')) gSum(); });
   f.addEventListener('change', e => {
     if (e.target.name === name) sync(false);
     if (e.target.name === 'category') sync(true);
@@ -262,6 +273,13 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
       category: k === 'transfer' ? undefined : el('category').value,
       payee: el('payee').value.trim(), memo: el('memo').value.trim(),
     };
+    if (tx.items?.length && $('.g-row', f)) {
+      out.items = tx.items.map((i, n) => {
+        const inp = f.elements[`genre-${n}`]; if (!inp) return i;
+        const { genre, ...rest } = i, v = inp.value.trim();
+        return v ? { ...rest, genre: v } : rest;
+      });
+    }
     if (k === 'expense' && out.category === '交通費') {
       out.transit = { from: el('from').value.trim(), to: el('to').value.trim() };
       out.reimburse = el('reimburse').checked;
@@ -913,7 +931,7 @@ const AIBox = {
           form.dataset.confirmed = '1';
           return form.setWarn(`同じ日付・金額の取引が既に${sameTx(t).length}件あります（PayPay等で取り込み済みかもしれません）。二重計上でなければもう一度「登録」を押してください。`);
         }
-        t.items = this.toTx(p).items;
+        t.items ||= this.toTx(p).items; // 画面で直したざっくり品名を残す
         t.fileId = p.fileId;
         if (p.photoId) t.photoId = p.photoId;
         t.extId = 'pend:' + p.id; // 2台で同時に登録しても1件にまとまる

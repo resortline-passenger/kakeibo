@@ -160,3 +160,10 @@ dialog.cam::backdrop { background: #000; }
 .guest-dlg { width: min(560px, 94vw); }
 .guest-dlg h2 { margin-top: 0; }
 .guest-dlg textarea { width: 100%; }
+
+/* 品目ごとのざっくり品名の編集 */
+details.genres { margin: 0 0 10px; border: 1px solid var(--line, #e5e7eb); border-radius: 8px; padding: 6px 10px; }
+details.genres summary { cursor: pointer; font-size: 14px; }
+details.genres .g-sum { color: var(--muted, #64748b); }
+details.genres .g-row { margin-bottom: 6px; grid-template-columns: minmax(0, 1fr) 9em; }
+details.genres .g-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
