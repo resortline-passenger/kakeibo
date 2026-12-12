@@ -74,3 +74,6 @@ figure.receipt figcaption { font-size: 12px; color: var(--muted); margin-top: 4p
 
 /* ざっくり品名（クリックしなくても見える） */
 .goods-line { font-size: 13px; color: #475569; margin-top: 2px; line-height: 1.5; }
+/* 買い物ごとの請求割合 */
+.part-line { font-size: 12px; color: var(--accent); font-weight: 600; white-space: nowrap; }
+tfoot tr.billed th { color: var(--accent); }

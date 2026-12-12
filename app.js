@@ -601,8 +601,11 @@ async function packGuest(obj) {
   let bin = ''; for (let i = 0; i < data.length; i += 0x8000) bin += String.fromCharCode(...data.subarray(i, i + 0x8000));
   return tag + '.' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
+const PCT_OPTS = sel => [100, 90, 80, 70, 60, 50, 40, 30, 20, 10].map(v => `<option value="${v}"${v === sel ? ' selected' : ''}>${v === 100 ? '全額' : v + '%'}</option>`).join('');
+// 買い物ごとの請求額：金額 × 割合（収入はマイナス）。1円未満は切り上げ
+const lineBill = (t, pct) => { const a = t.kind === 'income' ? -t.amount : t.amount; return pct >= 100 ? a : Math.ceil(a * pct / 100); };
 const Guest = {
-  items: [], total: 0, touched: false,
+  items: [], total: 0, billed: 0, pcts: new Map(), touched: false,
   open() {
     this.items = listSelected().filter(t => t.kind !== 'transfer')
       .sort((a, b) => a.date.localeCompare(b.date) || normTime(a.time).localeCompare(normTime(b.time)));
@@ -611,9 +614,15 @@ const Guest = {
     f.reset();
     f.title.value = m ? `${m.slice(0, 4)}年${+m.slice(5)}月分のご請求` : 'ご請求';
     f.split.value = 1;
-    f.pct.hidden = true;
+    this.pcts = new Map(this.items.map(t => [t.id, 100]));
+    $('#guest-pct-all').innerHTML = '<option value="">—</option>' + PCT_OPTS(-1);
+    $('#guest-lines').innerHTML = this.items.map(t => `<div class="gline" data-id="${t.id}">
+      <span class="gl-d">${esc(t.date.slice(5).replace('-', '/'))}</span>
+      <span class="gl-p">${esc(t.payee || (t.transit ? `${t.transit.from}→${t.transit.to}` : '') || '（内容なし）')}</span>
+      <span class="num gl-a">${t.kind === 'income' ? '−' : ''}${yen(t.amount)}</span>
+      <select class="gl-pct" aria-label="請求割合">${PCT_OPTS(100)}</select>
+      <span class="num gl-b"></span></div>`).join('');
     this.recalc();
-    $('#guest-summary').innerHTML = `<span class="nowrap">チェックした ${this.items.length}件</span><span class="nowrap">（${esc(this.items[0]?.date)} 〜 ${esc(this.items.at(-1)?.date)}）</span>　<span class="nowrap">合計 ${yen(this.total)}</span>`;
     $('#guest-result').hidden = true;
     // レシート画像はGoogleドライブ経由で見せるので、同期を設定している場合だけ選べる
     const withFile = this.items.some(t => t.fileId);
@@ -674,15 +683,19 @@ const Guest = {
       await saveTx(t);
     }
   },
-  pct() {
-    const f = $('#guest-form');
-    const v = parseInt(f.pct.value, 10);
-    return f.mode.value === 'part' && v >= 10 && v <= 90 ? Math.round(v / 10) * 10 : 100;
-  },
   recalc() {
     const f = $('#guest-form'), n = Math.max(1, Math.min(99, parseInt(f.split.value, 10) || 1));
-    // 全額、または一部（10%単位）。割り切れない端数は切り上げ
-    if (!this.touched) f.amount.value = Math.ceil(this.total * this.pct() / (100 * n)).toLocaleString('ja-JP');
+    this.billed = 0;
+    for (const t of this.items) {
+      const pct = this.pcts.get(t.id) ?? 100, b = lineBill(t, pct);
+      this.billed += b;
+      const row = $(`#guest-lines .gline[data-id="${t.id}"]`);
+      if (row) { row.classList.toggle('part', pct < 100); $('.gl-b', row).textContent = pct < 100 ? '→ ' + yen(b) : ''; }
+    }
+    const part = this.items.some(t => (this.pcts.get(t.id) ?? 100) < 100);
+    $('#guest-summary').innerHTML = `<span class="nowrap">チェックした ${this.items.length}件</span><span class="nowrap">（${esc(this.items[0]?.date)} 〜 ${esc(this.items.at(-1)?.date)}）</span>　<span class="nowrap">合計 ${yen(this.total)}</span>`
+      + (part ? `　<span class="nowrap"><b>請求対象 ${yen(this.billed)}</b></span>` : '');
+    if (!this.touched) f.amount.value = Math.ceil(this.billed / n).toLocaleString('ja-JP'); // 人数で割り切れない端数は切り上げ
   },
   async create() {
     const f = $('#guest-form');
@@ -698,13 +711,14 @@ const Guest = {
     finally { btn.disabled = false; btn.textContent = 'ページを作成'; }
     const data = {
       v: 1, title: f.title.value.trim() || 'ご請求', to: f.to.value.trim(), from: f.from.value.trim(), msg: f.msg.value.trim(),
-      issued: today(), split: n, pct: this.pct(), total: this.total, amount,
+      issued: today(), split: n, total: this.total, billed: this.billed, amount,
       items: this.items.map(t => ({
         d: t.date, t: normTime(t.time), p: t.payee || (t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : ''),
         c: f.showCat.checked ? (t.category || '') : '', m: f.showMemo.checked ? (t.memo || '') : '',
         a: t.kind === 'income' ? -t.amount : t.amount,
         n: f.showItems.checked && t.items?.some(i => i.name) ? [...new Set(t.items.filter(i => i.name).map(i => (i.genre || i.name).trim()))] : undefined, // ざっくり品名（重複なし）
         r: shared[t.fileId] || undefined,
+        q: (this.pcts.get(t.id) ?? 100) < 100 ? this.pcts.get(t.id) : undefined, // 請求割合（一部だけ請求する買い物）
       })),
     };
     const url = new URL('guest.html', location.href).href.split('#')[0] + '#' + await packGuest(data);
@@ -742,9 +756,14 @@ $('#guest-unshare').addEventListener('click', async () => {
 });
 $('#guest-form').split.addEventListener('input', () => Guest.recalc());
 $('#guest-form').addEventListener('change', e => {
-  const f = e.currentTarget;
-  if (e.target.name === 'mode') { f.pct.hidden = f.mode.value !== 'part'; Guest.touched = false; Guest.recalc(); }
-  if (e.target.name === 'pct') { Guest.touched = false; Guest.recalc(); }
+  if (e.target.classList.contains('gl-pct')) {
+    Guest.pcts.set(e.target.closest('.gline').dataset.id, +e.target.value);
+    $('#guest-pct-all').value = '';
+  } else if (e.target.id === 'guest-pct-all') {
+    if (!e.target.value) return;
+    $$('#guest-lines .gl-pct').forEach(s => { s.value = e.target.value; Guest.pcts.set(s.closest('.gline').dataset.id, +e.target.value); });
+  } else return;
+  Guest.touched = false; Guest.recalc();
 });
 $('#guest-form').amount.addEventListener('input', () => { Guest.touched = true; });
 $('#guest-form').amount.addEventListener('blur', e => { const v = Parsers.parseYen(e.target.value); if (v != null) e.target.value = Math.abs(v).toLocaleString('ja-JP'); });

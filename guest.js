@@ -33,7 +33,12 @@
   }
 
   const items = Array.isArray(d.items) ? d.items : [];
-  const pct = [10, 20, 30, 40, 50, 60, 70, 80, 90].includes(Number(d.pct)) ? Number(d.pct) : 100; // 一部請求の割合
+  const PCTS = [10, 20, 30, 40, 50, 60, 70, 80, 90];
+  const pct = PCTS.includes(Number(d.pct)) ? Number(d.pct) : 100; // 以前のリンク：請求全体の割合
+  const q = i => (PCTS.includes(Number(i.q)) ? Number(i.q) : 100); // 買い物ごとの請求割合
+  const lineBill = i => (q(i) >= 100 ? Number(i.a) || 0 : Math.ceil((Number(i.a) || 0) * q(i) / 100));
+  const anyPart = items.some(i => q(i) < 100);
+  const billed = anyPart ? items.reduce((s, i) => s + lineBill(i), 0) : d.total;
   const showCat = items.some(i => i.c), showMemo = items.some(i => i.m);
   const cols = showCat ? 5 : 4;
   // 品名：新しいリンクは["お茶","本"]、以前のリンクは[["品名",金額]]
@@ -59,7 +64,9 @@
     <section class="amount">
       <div class="label">ご請求金額</div>
       <div class="value">${yen(d.amount)}</div>
-      ${pct < 100 || d.split > 1
+      ${anyPart
+        ? `<div class="note">一部の買い物は割合で計算しています（内訳の「→」）。請求対象 ${yen(billed)}${d.split > 1 ? ` を ${esc(d.split)}人で割った金額です（端数切り上げ）` : ''}</div>`
+        : pct < 100 || d.split > 1
         ? `<div class="note">合計 ${yen(d.total)} の${pct < 100 ? ` <b>${pct}%</b>` : ''}${d.split > 1 ? `を ${esc(d.split)}人で割った` : ''}金額です${Math.round(d.total * pct / 100 / (d.split || 1)) !== d.total * pct / 100 / (d.split || 1) ? '（端数切り上げ）' : ''}</div>`
         : d.amount !== d.total ? `<div class="note">内訳の合計：${yen(d.total)}</div>` : ''}
     </section>
@@ -78,11 +85,12 @@
               ${goods(i).length ? `<div class="goods-line">${goods(i).map(esc).join('・')}</div>` : ''}
               ${det ? '<div class="badges"><span class="b">🧾 レシートを見る</span></div>' : ''}</td>
             ${showCat ? `<td>${esc(i.c)}</td>` : ''}
-            <td class="num">${yen(i.a)}</td>
+            <td class="num">${yen(i.a)}${q(i) < 100 ? `<div class="part-line">${q(i)}% → ${yen(lineBill(i))}</div>` : ''}</td>
             <td class="chev-col">${det ? '<span class="chev" aria-hidden="true"></span>' : ''}</td></tr>
           ${det ? `<tr class="detail" id="det-${k}"><td colspan="${cols}">${det}</td></tr>` : ''}`;
         }).join('')}</tbody>
-        <tfoot><tr><th colspan="${cols - 2}">合計</th><th class="num">${yen(d.total)}</th><th></th></tr></tfoot>
+        <tfoot><tr><th colspan="${cols - 2}">合計</th><th class="num">${yen(d.total)}</th><th></th></tr>
+          ${anyPart ? `<tr class="billed"><th colspan="${cols - 2}">請求対象（割合を反映）</th><th class="num">${yen(billed)}</th><th></th></tr>` : ''}</tfoot>
       </table>
     </section>
     ${d.from ? `<p class="from">${esc(d.from)}</p>` : ''}
