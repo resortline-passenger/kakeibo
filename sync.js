@@ -28,11 +28,14 @@ const SyncCore = (() => {
       if (t && ts >= (t.updatedAt || 0)) map.delete(id);
     }
     // 同じCSV（PayPay/Suica）を両方の端末で取り込んだ場合の重複を1件にまとめる
+    // PayPay履歴とレシートを1件にまとめた取引（refsあり）を優先して残す
     const byExt = new Map();
-    for (const t of [...map.values()].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || (a.id < b.id ? -1 : 1))) {
-      if (!t.extId) continue;
-      if (byExt.has(t.extId)) { map.delete(t.id); tomb.tx[t.id] = Math.max(now, t.updatedAt || 0); }
-      else byExt.set(t.extId, t.id);
+    const keys = t => [t.extId, ...(t.refs || [])].filter(Boolean);
+    for (const t of [...map.values()].sort((a, b) => (b.refs?.length || 0) - (a.refs?.length || 0) || (a.createdAt || 0) - (b.createdAt || 0) || (a.id < b.id ? -1 : 1))) {
+      const ks = keys(t);
+      if (!ks.length) continue;
+      if (ks.some(k => byExt.has(k))) { map.delete(t.id); tomb.tx[t.id] = Math.max(now, t.updatedAt || 0); }
+      else ks.forEach(k => byExt.set(k, t.id));
     }
 
     // 未解析の箱：IDごとに更新日時の新しい方。登録・破棄されたものは除く
@@ -41,7 +44,7 @@ const SyncCore = (() => {
     for (const p of L.pending || []) pmap.set(p.id, p);
     for (const p of R.pending || []) { const m = pmap.get(p.id); if (!m || pAt(p) > pAt(m)) pmap.set(p.id, p); }
     for (const [id, ts] of Object.entries(tomb.pend)) { const p = pmap.get(id); if (p && ts >= pAt(p)) pmap.delete(id); }
-    for (const t of map.values()) if (t.extId?.startsWith('pend:')) pmap.delete(t.extId.slice(5));
+    for (const t of map.values()) for (const k of keys(t)) if (k.startsWith('pend:')) pmap.delete(k.slice(5));
 
     // 口座：IDごとに更新日時の新しい方。片方にしかない口座は削除記録がなければ残す
     const acc = new Map();

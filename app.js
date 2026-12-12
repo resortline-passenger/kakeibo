@@ -242,6 +242,30 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
     sync(true);
   }
   fill(tx);
+  // 決済記録から登録した取引は、種別・日時・金額を変更できない（レシートの読み取り間違いだけは履歴付きで修正可）
+  const seal = tx.id && tx.seal, st = seal ? sealState(tx) : '';
+  if (seal) {
+    const lockEls = [...f.querySelectorAll(`input[name="${name}"]`), el('date'), el('time'), el('amount')];
+    const lock = on => lockEls.forEach(x => { x.disabled = on; });
+    lock(true);
+    const fixable = (seal.by === 'receipt' || seal.by === 'pdf') && st !== 'tamper';
+    const orig = { ...seal, date: seal.date || '' };
+    const box = document.createElement('div');
+    box.className = 'alert sealnote ' + (st === 'tamper' ? 'warn' : 'info');
+    box.innerHTML = `🔒 ${SEAL_BY[seal.by]}の決済記録（${esc(stampLabel(orig))}）から登録した取引のため、種別・日時・金額は変更できません。`
+      + (tx.receiptRead ? `<br><span class="muted small">レシートの読み取り：${esc(tx.receiptRead.store || '')} ${esc(stampLabel(tx.receiptRead))}</span>` : '')
+      + (st === 'edited' ? `<br><span class="small">読み取り間違いとして修正済み（元の読み取り：${esc(stampLabel(tx.edits[0].from))}）</span>` : '')
+      + (st === 'tamper' ? '<br><b>⚠ 記録した決済時刻・金額と今の内容が一致しません。</b>他の端末での変更やデータの直接書き換えの可能性があります。<button type="button" class="link seal-restore">記録した内容に戻す</button>' : '')
+      + (fixable ? '<br><button type="button" class="link seal-unlock">レシートの読み取り間違いを修正する</button>' : '');
+    f.insertBefore(box, f.firstChild);
+    $('.seal-unlock', box)?.addEventListener('click', e => { lock(false); f.dataset.unlocked = '1'; e.target.replaceWith(Object.assign(document.createElement('span'), { className: 'small', textContent: '修正できます（修正履歴が残ります）' })); });
+    $('.seal-restore', box)?.addEventListener('click', () => {
+      if (seal.h !== sealHash(seal)) return toast('記録自体が書き換えられているため戻せません。取引を削除して取り込み直してください');
+      (f.querySelector(`input[name="${name}"][value="${seal.kind}"]`) || {}).checked = true;
+      el('date').value = seal.date; el('time').value = seal.time; el('amount').value = seal.amount.toLocaleString('ja-JP');
+      sync(true); toast('記録した内容に戻しました。「保存」で確定します');
+    });
+  }
   const gSum = () => {
     const s = $('.g-sum', f); if (!s) return;
     const g = [...new Set($$('.g-row input', f).map(x => x.value.trim() || tx.items[x.dataset.k].name))];
@@ -284,6 +308,14 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
       out.transit = { from: el('from').value.trim(), to: el('to').value.trim() };
       out.reimburse = el('reimburse').checked;
     } else { delete out.transit; delete out.reimburse; }
+    if (seal) {
+      const cur = sealVals(out), before = sealVals(tx);
+      if (sameVals(cur, seal)) delete out.edits; // 記録どおり
+      else if (!sameVals(cur, before)) {
+        if (!f.dataset.unlocked) return toast('決済記録から登録した取引の日時・金額は変更できません');
+        out.edits = [...(tx.edits || []), { at: Date.now(), from: before, to: cur }];
+      }
+    }
     try { await onSubmit(out, withFile ? el('file').files[0] : null, f); }
     catch (err) { console.error(err); toast(err.message); }
   });
@@ -337,6 +369,85 @@ function stamp(date, time) {
 
 function sameTx(t) {
   return S.tx.filter(x => x.id !== t.id && x.date === t.date && x.amount === t.amount && x.kind === t.kind);
+}
+
+// ---------- 決済時刻によるタイムスタンプ管理 ----------
+// PayPay履歴・Suica履歴・レシートから登録した取引には「封印」（記録時の種別・決済日時・金額と検証コード）を付ける。
+// 封印した項目は編集画面で変更できず、内容が封印と食い違えば「要確認」と表示する。
+const SEAL_BY = { paypay: 'PayPay履歴', suica: 'Suica履歴', receipt: 'レシート', pdf: 'PDF' };
+function cyrb53(str) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) { const ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507); h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507); h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+const sealHash = s => cyrb53(JSON.stringify(['kakeibo-seal-v1', s.by, s.ref || '', s.kind, s.date, s.time, s.amount, s.at]));
+const sealVals = t => ({ kind: t.kind, date: t.date, time: normTime(t.time), amount: t.amount });
+const sameVals = (a, b) => a.kind === b.kind && a.date === b.date && a.time === b.time && a.amount === b.amount;
+function sealTx(t, by = t.source, ref = t.extId) {
+  if (!SEAL_BY[by]) return t;
+  const s = { by, ref: ref || '', ...sealVals(t), at: Date.now() };
+  s.h = sealHash(s); t.seal = s; delete t.edits;
+  return t;
+}
+// '' 封印なし / 'ok' 一致 / 'edited' 読み取り間違いとして修正（履歴あり） / 'tamper' 食い違い
+function sealState(t) {
+  const s = t.seal; if (!s) return '';
+  if (s.h !== sealHash(s)) return 'tamper';
+  const cur = sealVals(t);
+  if (sameVals(cur, s)) return 'ok';
+  const e = t.edits?.at(-1);
+  return e && sameVals(e.to, cur) && sameVals(t.edits[0].from, s) ? 'edited' : 'tamper';
+}
+const payMin = t => normTime(t.time) ? Date.parse(`${t.date}T${normTime(t.time)}:00`) / 60000 : null;
+// 同じ支払いか：'time' 金額が同じで決済時刻が10分以内 / 'date' 時刻がない方があり同じ日・同じ金額 / 'conflict' 3分以内なのに金額が違う
+function payMatch(a, b) {
+  if (a.kind !== 'expense' || b.kind !== 'expense') return null;
+  const ma = payMin(a), mb = payMin(b), both = ma != null && mb != null;
+  if (both ? Math.abs(ma - mb) > 10 : a.date !== b.date) return null;
+  if (a.amount === b.amount) return both ? 'time' : 'date';
+  return both && Math.abs(ma - mb) <= 3 ? 'conflict' : null;
+}
+const hasRef = (t, prefix) => [t.extId, ...(t.refs || [])].some(r => (r || '').startsWith(prefix));
+const stampLabel = t => `${t.date.slice(5).replace('-', '/')}${normTime(t.time) ? ' ' + normTime(t.time) : ''} ${yen(t.amount)}`;
+function sealBadge(t) {
+  const st = sealState(t);
+  let h = t.source === 'paypay' && t.fileId ? '<span class="badge blue" title="PayPay履歴とレシートを同じ支払いとして1件にまとめています">＋レシート</span>' : '';
+  if (st === 'edited') h += '<span class="badge" title="レシートの読み取り間違いとして日時・金額を修正しました（修正履歴あり）">修正あり</span>';
+  if (st === 'tamper') h += '<span class="badge red" title="記録した決済時刻・金額と、今の内容が一致しません">⚠ 要確認</span>';
+  return h;
+}
+// 以前に登録した取引にも封印を付ける（1回だけ）
+async function sealMigrate() {
+  if (await DB.getMeta('sealV1', false)) return;
+  const now = Date.now();
+  const list = S.tx.filter(t => !t.seal && SEAL_BY[t.source]);
+  for (const t of list) { sealTx(t, t.source, t.extId); t.updatedAt = now; }
+  if (list.length) await DB.putMany('tx', list);
+  await DB.setMeta('sealV1', true, 0);
+}
+// PayPay履歴の取引にレシートをまとめる（日時・金額・口座はPayPay履歴を正とする）
+async function attachReceiptTo(P, t, p) {
+  P.fileId = p.fileId; if (p.photoId) P.photoId = p.photoId;
+  P.items = t.items;
+  if (!P.category || P.category === '未分類') P.category = t.category;
+  if (!P.payee) P.payee = t.payee;
+  P.receiptRead = { store: t.payee, ...sealVals(t) }; // レシートで読み取った値（照合の記録）
+  P.refs = [...new Set([...(P.refs || []), 'pend:' + p.id])];
+  await saveTx(P);
+  await addTombstone('pend', p.id);
+  await DB.del('pending', p.id);
+}
+// 登録済みのレシートに、後から取り込んだPayPay履歴をまとめる
+async function mergePayPayInto(R, pp) {
+  R.receiptRead = { store: R.payee, ...sealVals(R) };
+  R.refs = [...new Set([...(R.refs || []), R.extId].filter(Boolean))];
+  Object.assign(R, { kind: pp.kind, date: pp.date, time: pp.time, amount: pp.amount, accountId: pp.accountId, source: 'paypay', extId: pp.extId });
+  if (!R.category || R.category === '未分類') R.category = pp.category;
+  if (!R.payee) R.payee = pp.payee;
+  sealTx(R, 'paypay', pp.extId);
+  await saveTx(R);
 }
 
 // ---------- 画面切替 ----------
@@ -433,7 +544,7 @@ renderers.list = () => {
       const cls = t.kind === 'income' ? 'inc' : t.kind === 'expense' ? 'exp' : 'muted';
       const ac = t.kind === 'transfer' ? `${esc(acctName(t.accountId))} → ${esc(acctName(t.toAccountId))}` : esc(acctName(t.accountId));
       const desc = [t.payee, t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : '', t.memo].filter(Boolean).map(esc).join(' / ');
-      return `<tr class="txrow"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
+      return `<tr class="txrow"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span>${sealBadge(t)}</td>
         <td class="c-acct">${ac}</td><td class="c-cat">${esc(t.category || '')}</td><td class="c-desc">${desc || '<span class="muted">（内容なし）</span>'}</td><td class="num c-amt ${cls}">${sign}${yen(t.amount)}</td>
         <td class="c-file">${t.fileId ? `<button class="link" data-file="${t.fileId}" title="添付を表示">📎</button>` : ''}</td>
         <td class="c-ops"><button class="small secondary" data-edit="${t.id}">編集</button> <button class="small secondary" data-del="${t.id}">削除</button></td></tr>`;
@@ -925,11 +1036,38 @@ const AIBox = {
       onCancel: async () => { if (confirm('この解析結果を破棄しますか？（レシート画像も消えます）')) await this.discard(p); },
       onSubmit: async (t, _f, form) => {
         if (!await DB.get('pending', p.id)) { toast('このレシートは他の端末で登録または破棄されています'); return this.render(); }
-        if (sameTx(t).length && !form.dataset.confirmed) {
-          form.dataset.confirmed = '1';
-          return form.setWarn(`同じ日付・金額の取引が既に${sameTx(t).length}件あります（PayPay等で取り込み済みかもしれません）。二重計上でなければもう一度「登録」を押してください。`);
-        }
         t.items ||= this.toTx(p).items; // 画面で直したざっくり品名を残す
+        if (form.dataset.merge) { // 「このPayPay取引にまとめる」を押した
+          const P = S.tx.find(x => x.id === form.dataset.merge);
+          if (P) { await attachReceiptTo(P, t, p); toast(`PayPayの取引（${stampLabel(P)}）にレシートをまとめました`); return this.render(); }
+        }
+        if (!form.dataset.confirmed) {
+          // 同じレシートの二重登録
+          const dupR = S.tx.filter(x => x.fileId && x.kind === t.kind && x.amount === t.amount && x.date === t.date
+            && (payMin(x) != null && payMin(t) != null ? Math.abs(payMin(x) - payMin(t)) <= 1 : (x.payee || '') === (t.payee || '')));
+          // 決済時刻が近いPayPay履歴（まだレシートが付いていないもの）
+          const pp = S.tx.filter(x => x.source === 'paypay' && !x.fileId).map(x => ({ x, m: payMatch(t, x) })).filter(c => c.m)
+            .sort((a, b) => Math.abs((payMin(a.x) ?? 0) - (payMin(t) ?? 0)) - Math.abs((payMin(b.x) ?? 0) - (payMin(t) ?? 0)));
+          const exact = pp.filter(c => c.m === 'time');
+          if (!dupR.length && exact.length === 1) {
+            await attachReceiptTo(exact[0].x, t, p);
+            toast(`決済時刻が一致したPayPayの取引（${stampLabel(exact[0].x)}）にレシートをまとめました`);
+            return this.render();
+          }
+          const msgs = [], btns = [];
+          if (dupR.length) msgs.push(`同じレシートが既に登録されています（${dupR.map(x => esc(`${x.payee || ''} ${stampLabel(x)}`)).join('、')}）。二重登録を防ぐため、このまま登録しないでください。`);
+          for (const c of pp.slice(0, 3)) {
+            msgs.push(c.m === 'conflict'
+              ? `ほぼ同じ時刻にPayPayで <b>${esc(stampLabel(c.x))}</b>（${esc(c.x.payee || '')}）の支払いがあります。金額の読み間違いではありませんか？`
+              : `同じ${c.m === 'time' ? '決済時刻' : '日'}・同じ金額のPayPayの取引があります（${esc(`${c.x.payee || ''} ${stampLabel(c.x)}`)}）。`);
+            btns.push(`<button type="button" class="small" data-merge="${c.x.id}">${esc(stampLabel(c.x))} のPayPay取引にまとめる</button>`);
+          }
+          if (msgs.length) {
+            form.dataset.confirmed = '1';
+            return form.setWarn(msgs.join('<br>') + (btns.length ? `<div class="toolbar">${btns.join(' ')}</div>` : '') + '<span class="small">別の支払いとして登録する場合は、もう一度「登録」を押してください。</span>');
+          }
+        }
+        sealTx(t, t.source, 'pend:' + p.id);
         t.fileId = p.fileId;
         if (p.photoId) t.photoId = p.photoId;
         t.extId = 'pend:' + p.id; // 2台で同時に登録しても1件にまとまる
@@ -939,6 +1077,10 @@ const AIBox = {
         toast(`登録しました：${t.payee || ''} ${yen(t.amount)}`);
         this.render();
       },
+    });
+    form.addEventListener('click', e => {
+      const id = e.target.dataset?.merge; if (!id) return;
+      form.dataset.merge = id; form.requestSubmit();
     });
     $('.formslot', el).appendChild(form);
     $('#ai-results').appendChild(el);
@@ -998,12 +1140,16 @@ function importTable(container, rows, cols, onImport) {
       else delete t.toAccountId;
       if (!(t.kind === 'expense' && t.category === '交通費')) { delete t.transit; delete t.reimburse; }
     }
-    await saveManyTx(pick); refreshPayeeList();
-    toast(`${pick.length}件を登録しました`);
+    const merges = pick.filter(t => t._link && S.tx.some(x => x.id === t._link)), fresh = pick.filter(t => !merges.includes(t));
+    for (const t of fresh) { delete t._link; sealTx(t, t.source, t.extId); }
+    await saveManyTx(fresh);
+    for (const t of merges) await mergePayPayInto(S.tx.find(x => x.id === t._link), t);
+    refreshPayeeList();
+    toast(`${pick.length}件を登録しました${merges.length ? `（うち${merges.length}件は登録済みのレシートと1件にまとめました）` : ''}`);
     onImport?.(pick);
   });
 }
-const extIds = () => new Set(S.tx.map(t => t.extId).filter(Boolean));
+const extIds = () => new Set(S.tx.flatMap(t => [t.extId, ...(t.refs || [])]).filter(Boolean));
 
 // ---------- PayPay ----------
 let lastPayPay = null;
@@ -1013,7 +1159,8 @@ function paypayBuild(parsed) {
   const PP = acct('a_paypay') ? 'a_paypay' : firstOfType('emoney');
   const PT = acct('a_ppoint') ? 'a_ppoint' : PP;
   const CARD = firstOfType('card', PP);
-  const seen = new Map();
+  const seen = new Map(), taken = new Set();
+  const receipts = S.tx.filter(x => (x.source === 'receipt' || x.source === 'pdf') && !hasRef(x, 'paypay:'));
   return parsed.map(p => {
     let ext = p.no ? 'paypay:' + p.no : `paypay:${p.date}:${p.time}:${p.out}:${p.inn}:${p.partner}`;
     const n = seen.get(ext) || 0; seen.set(ext, n + 1); if (n) ext += '#' + n;
@@ -1032,7 +1179,22 @@ function paypayBuild(parsed) {
       else if (/送/.test(c)) Object.assign(tx, { kind: 'expense', accountId: viaAcct, category: S.cats.expense.includes('送金') ? '送金' : '未分類' });
       else Object.assign(tx, { kind: 'expense', accountId: viaAcct, category: guessCategory(p.partner) });
     }
-    return { tx, dup: ids.has(ext), p };
+    const dup = ids.has(ext);
+    let note = '', warn = false;
+    if (!dup && tx.kind === 'expense') {
+      const cands = receipts.filter(x => !taken.has(x.id)).map(x => ({ x, m: payMatch(tx, x) })).filter(c => c.m);
+      const exact = cands.filter(c => c.m === 'time');
+      if (exact.length === 1) {
+        tx._link = exact[0].x.id; taken.add(exact[0].x.id);
+        note = `🔗 登録済みのレシート（${exact[0].x.payee || ''} ${stampLabel(exact[0].x)}）と決済時刻が一致 → 1件にまとめます`;
+      } else if (cands.length) {
+        warn = true;
+        const c = cands[0];
+        note = c.m === 'conflict' ? `⚠ ほぼ同時刻のレシート（${c.x.payee || ''} ${stampLabel(c.x)}）と金額が違います。レシートを確認してください`
+          : `⚠ 同じ日・同じ金額のレシート（${c.x.payee || ''} ${stampLabel(c.x)}）があります（決済時刻で確認できないため別々に登録します）`;
+      }
+    }
+    return { tx, dup, p, note, warn };
   });
 }
 function paypayRender() {
@@ -1041,7 +1203,7 @@ function paypayRender() {
   importTable($('#paypay-preview'), rows, [
     { label: '日時', render: r => `${r.p.date}<br><span class="muted">${normTime(r.p.time)}</span>` },
     { label: '取引内容', render: r => esc(r.p.content) },
-    { label: '取引先', render: r => esc(r.p.partner) },
+    { label: '取引先', render: r => esc(r.p.partner) + (r.note ? `<div class="small ${r.warn ? 'ng' : 'ok'}">${esc(r.note)}</div>` : '') },
     { label: '取引方法', render: r => esc(r.p.method) },
     { label: '金額', num: true, render: r => r.p.inn ? `<span class="inc">+${yen(r.p.inn)}</span>` : `<span class="exp">-${yen(r.p.out)}</span>` },
   ], () => { lastPayPay = null; $('#paypay-preview').innerHTML = '<div class="alert okbox">取り込みが完了しました。「口座・照合」でPayPayアプリの残高と一致するか確認しましょう。</div>'; });
@@ -1452,6 +1614,7 @@ $('#sync-disconnect').addEventListener('click', async () => {
     await load();
     localStorage.removeItem('kakeibo-ai'); // 旧Claude API設定（APIキー）を削除
     await AIBox.migrate();
+    await sealMigrate();
     $('#dash-month').value = thisMonth();
     $('#list-month').value = thisMonth();
     refreshPayeeList();
