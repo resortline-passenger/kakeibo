@@ -1,8 +1,8 @@
 // オフライン対応用 Service Worker
-const VERSION = 'v14';
+const VERSION = 'v15';
 const APP = 'kakeibo-app-' + VERSION;
 const LIB = 'kakeibo-lib-v2';
-const SHELL = ['./', 'index.html', 'style.css', 'db.js', 'parsers.js', 'sync.js', 'ai.js', 'app.js', 'manifest.webmanifest',
+const SHELL = ['./', 'index.html', 'style.css', 'db.js', 'parsers.js', 'sync.js', 'ai.js', 'app.js', 'guest.html', 'guest.js', 'guest.css', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 // 一度使った外部ライブラリ（PDF解析・文字読み取り）を保存してオフラインでも使えるようにする
 const LIB_HOSTS = ['cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'tessdata.projectnaptha.com'];

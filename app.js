@@ -344,12 +344,10 @@ function normTime(t) {
   if (!m || +m[1] > 23 || +m[2] > 59) return '';
   return `${m[1].padStart(2, '0')}:${m[2]}`;
 }
-// 日時の表示：MM:DD:HH:MM（時刻がなければ MM:DD）
+// 日時の表示：YYYY-MM-DD HH:MM（時刻がなければ日付だけ）
 function stamp(date, time) {
-  const [, mm, dd] = (date || '').split('-');
-  if (!mm) return date || '';
   const hm = normTime(time);
-  return `${mm}:${dd}${hm ? ':' + hm : ''}`;
+  return `${date || ''}${hm ? ' ' + hm : ''}`;
 }
 
 function sameTx(t) {
@@ -422,6 +420,9 @@ document.addEventListener('click', e => {
 });
 
 // ---------- 取引一覧 ----------
+// チェックを外した取引（初期状態はすべてチェックON）
+const listUnchecked = new Set();
+let listRows = [];
 renderers.list = () => {
   const aSel = $('#list-account'), cSel = $('#list-cat');
   const aVal = aSel.value, cVal = cSel.value;
@@ -439,18 +440,45 @@ renderers.list = () => {
   const inc = rows.filter(t => t.kind === 'income').reduce((s, t) => s + t.amount, 0);
   const exp = rows.filter(t => t.kind === 'expense').reduce((s, t) => s + t.amount, 0);
   $('#list-total').innerHTML = `${rows.length}件　収入 <span class="inc">${yen(inc)}</span>　支出 <span class="exp">${yen(exp)}</span>`;
-  $('#list-table').innerHTML = `<tr><th>日付</th><th>種別</th><th>口座</th><th>カテゴリ</th><th>内容</th><th class="num">金額</th><th></th><th></th></tr>` +
+  listRows = rows;
+  const allOn = rows.length > 0 && rows.every(t => !listUnchecked.has(t.id));
+  $('#list-table').innerHTML = `<tr><th class="c-chk"><input type="checkbox" id="list-chk-all" ${allOn ? 'checked' : ''} title="すべて選択・解除" aria-label="すべて選択"></th><th>日付</th><th>種別</th><th>口座</th><th>カテゴリ</th><th>内容</th><th class="num">金額</th><th></th><th></th></tr>` +
     rows.map(t => {
       const sign = t.kind === 'income' ? '+' : t.kind === 'expense' ? '-' : '';
       const cls = t.kind === 'income' ? 'inc' : t.kind === 'expense' ? 'exp' : 'muted';
       const ac = t.kind === 'transfer' ? `${esc(acctName(t.accountId))} → ${esc(acctName(t.toAccountId))}` : esc(acctName(t.accountId));
       const desc = [t.payee, t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : '', t.memo].filter(Boolean).map(esc).join(' / ');
-      return `<tr class="txrow"><td class="c-date" title="${t.date}${t.time ? ' ' + normTime(t.time) : ''}">${stamp(t.date, t.time)}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
+      return `<tr class="txrow"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
         <td class="c-acct">${ac}</td><td class="c-cat">${esc(t.category || '')}</td><td class="c-desc">${desc || '<span class="muted">（内容なし）</span>'}</td><td class="num c-amt ${cls}">${sign}${yen(t.amount)}</td>
         <td class="c-file">${t.fileId ? `<button class="link" data-file="${t.fileId}" title="添付を表示">📎</button>` : ''}</td>
         <td class="c-ops"><button class="small secondary" data-edit="${t.id}">編集</button> <button class="small secondary" data-del="${t.id}">削除</button></td></tr>`;
     }).join('');
+  updateListSel();
 };
+// チェックした取引の請求額：支出の合計 − 収入の合計（振替は含めない）
+function billOf(list) {
+  return list.reduce((s, t) => s + (t.kind === 'expense' ? t.amount : t.kind === 'income' ? -t.amount : 0), 0);
+}
+function listSelected() { return listRows.filter(t => !listUnchecked.has(t.id)); }
+function updateListSel() {
+  const sel = listSelected(), billable = sel.filter(t => t.kind !== 'transfer');
+  const bill = billOf(sel);
+  $('#list-sel').innerHTML = `チェック ${sel.length}件　請求対象 <b>${yen(bill)}</b> <span class="muted">（支出 − 収入。振替は含めません）</span>
+    <button id="guest-new" class="small" ${billable.length && bill > 0 ? '' : 'disabled'}>ゲストページを作成</button>`;
+  const all = $('#list-chk-all');
+  if (all) { const on = sel.length; all.checked = on === listRows.length && on > 0; all.indeterminate = on > 0 && on < listRows.length; }
+}
+$('#list-table').addEventListener('change', e => {
+  if (e.target.classList.contains('txchk')) {
+    if (e.target.checked) listUnchecked.delete(e.target.dataset.id); else listUnchecked.add(e.target.dataset.id);
+    updateListSel();
+  }
+  if (e.target.id === 'list-chk-all') {
+    listRows.forEach(t => e.target.checked ? listUnchecked.delete(t.id) : listUnchecked.add(t.id));
+    $$('#list-table .txchk').forEach(c => c.checked = e.target.checked);
+    updateListSel();
+  }
+});
 ['#list-month', '#list-account', '#list-cat'].forEach(s => $(s).addEventListener('change', renderers.list));
 $('#list-q').addEventListener('input', renderers.list);
 $('#list-all-months').addEventListener('click', () => { $('#list-month').value = ''; renderers.list(); });
@@ -464,6 +492,72 @@ $('#list-table').addEventListener('click', async e => {
     await deleteTx(t.id); toast('削除しました'); renderers.list();
   }
 });
+
+// ---------- ゲストページ（請求ページ）の作成 ----------
+// 内容はリンクの「#」以降に圧縮して入れる。#以降はサーバーに送られないので、どこにも保存されない
+async function packGuest(obj) {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let data = bytes, tag = 'j';
+  if (typeof CompressionStream !== 'undefined') {
+    data = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+    tag = 'z';
+  }
+  let bin = ''; for (let i = 0; i < data.length; i += 0x8000) bin += String.fromCharCode(...data.subarray(i, i + 0x8000));
+  return tag + '.' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+const Guest = {
+  items: [], total: 0, touched: false,
+  open() {
+    this.items = listSelected().filter(t => t.kind !== 'transfer')
+      .sort((a, b) => a.date.localeCompare(b.date) || normTime(a.time).localeCompare(normTime(b.time)));
+    this.total = billOf(this.items); this.touched = false;
+    const f = $('#guest-form'), m = $('#list-month').value;
+    f.reset();
+    f.title.value = m ? `${m.slice(0, 4)}年${+m.slice(5)}月分のご請求` : 'ご請求';
+    f.split.value = 1;
+    this.recalc();
+    $('#guest-summary').textContent = `チェックした ${this.items.length}件（${this.items[0]?.date} 〜 ${this.items.at(-1)?.date}）　合計 ${yen(this.total)}`;
+    $('#guest-result').hidden = true;
+    $('#guest-dlg').showModal();
+  },
+  recalc() {
+    const f = $('#guest-form'), n = Math.max(1, Math.min(99, parseInt(f.split.value, 10) || 1));
+    if (!this.touched) f.amount.value = Math.ceil(this.total / n).toLocaleString('ja-JP'); // 割り切れない端数は切り上げ
+  },
+  async create() {
+    const f = $('#guest-form');
+    const amount = Parsers.parseYen(f.amount.value);
+    if (amount == null || amount <= 0) return toast('請求金額を正しく入力してください');
+    const n = Math.max(1, Math.min(99, parseInt(f.split.value, 10) || 1));
+    const data = {
+      v: 1, title: f.title.value.trim() || 'ご請求', to: f.to.value.trim(), from: f.from.value.trim(), msg: f.msg.value.trim(),
+      issued: today(), split: n, total: this.total, amount,
+      items: this.items.map(t => ({
+        d: t.date, t: normTime(t.time), p: t.payee || (t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : ''),
+        c: f.showCat.checked ? (t.category || '') : '', m: f.showMemo.checked ? (t.memo || '') : '',
+        a: t.kind === 'income' ? -t.amount : t.amount,
+      })),
+    };
+    const url = new URL('guest.html', location.href).href.split('#')[0] + '#' + await packGuest(data);
+    $('#guest-url').value = url;
+    $('#guest-open').href = url;
+    $('#guest-share').hidden = !navigator.share;
+    $('#guest-result').hidden = false;
+    $('#guest-url').scrollIntoView({ block: 'nearest' });
+  },
+};
+document.addEventListener('click', e => { if (e.target.id === 'guest-new') Guest.open(); });
+$('#guest-form').addEventListener('submit', e => { e.preventDefault(); Guest.create(); });
+$('#guest-form').split.addEventListener('input', () => Guest.recalc());
+$('#guest-form').amount.addEventListener('input', () => { Guest.touched = true; });
+$('#guest-form').amount.addEventListener('blur', e => { const v = Parsers.parseYen(e.target.value); if (v != null) e.target.value = Math.abs(v).toLocaleString('ja-JP'); });
+$('#guest-auto').addEventListener('click', () => { Guest.touched = false; Guest.recalc(); });
+$('#guest-cancel').addEventListener('click', () => $('#guest-dlg').close());
+$('#guest-copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('#guest-url').value); toast('リンクをコピーしました'); }
+  catch { $('#guest-url').select(); toast('リンクを選択しました。コピーしてください'); }
+});
+$('#guest-share').addEventListener('click', () => navigator.share({ title: $('#guest-form').title.value, url: $('#guest-url').value }).catch(() => {}));
 
 // ---------- 手入力 ----------
 function openEntry(tx) {
@@ -947,7 +1041,7 @@ function paypayRender() {
   if (!lastPayPay) return;
   const rows = paypayBuild(lastPayPay);
   importTable($('#paypay-preview'), rows, [
-    { label: '日時', render: r => stamp(r.p.date, r.p.time) },
+    { label: '日時', render: r => `${r.p.date}<br><span class="muted">${normTime(r.p.time)}</span>` },
     { label: '取引内容', render: r => esc(r.p.content) },
     { label: '取引先', render: r => esc(r.p.partner) },
     { label: '取引方法', render: r => esc(r.p.method) },

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <!-- 読み込み・通信できる相手を限定（万一おかしなコードが紛れ込んでも外部にデータを送れないように） -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://accounts.google.com/gsi/client 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://www.googleapis.com https://accounts.google.com/gsi/ https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://tessdata.projectnaptha.com http://localhost:* http://127.0.0.1:*; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://accounts.google.com/gsi/client 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' data: https://www.googleapis.com https://accounts.google.com/gsi/ https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://tessdata.projectnaptha.com http://localhost:* http://127.0.0.1:*; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#2563eb">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -56,6 +56,7 @@
       <button id="list-all-months" class="secondary">全期間</button>
     </div>
     <div id="list-total" class="totalbar"></div>
+    <div id="list-sel" class="totalbar selbar"></div>
     <div class="tablewrap"><table id="list-table"></table></div>
   </section>
 
@@ -246,6 +247,26 @@
 <dialog id="modal">
   <div id="modal-body"></div>
   <form method="dialog"><button>閉じる</button></form>
+</dialog>
+<dialog id="guest-dlg" class="guest-dlg">
+  <form id="guest-form">
+    <h2>ゲストページを作成</h2>
+    <p class="hint" id="guest-summary"></p>
+    <div class="row"><span>タイトル</span><input name="title" required></div>
+    <div class="row"><span>宛名</span><input name="to" placeholder="例：山田太郎（「様」は自動で付きます）"></div>
+    <div class="row"><span>差出人</span><input name="from" placeholder="省略可"></div>
+    <div class="row"><span>人数で割る</span><span><input name="split" type="number" min="1" max="99" value="1" style="width:5em"> 人で割る</span></div>
+    <div class="row"><span>請求金額（円）</span><span class="dt"><input name="amount" inputmode="numeric" class="amt" style="width:9em"><button type="button" id="guest-auto" class="small secondary">自動計算に戻す</button></span></div>
+    <div class="row"><span>メッセージ</span><textarea name="msg" rows="3" placeholder="お支払い方法など（省略可）"></textarea></div>
+    <div class="row"><span>載せる項目</span><span><label class="inline"><input type="checkbox" name="showCat" checked> カテゴリ</label>　<label class="inline"><input type="checkbox" name="showMemo"> メモ</label></span></div>
+    <div class="toolbar"><button type="submit">ページを作成</button><button type="button" class="secondary" id="guest-cancel">閉じる</button></div>
+    <div id="guest-result" hidden>
+      <p class="ok">ゲストページを作成しました。リンクを相手に送ってください。</p>
+      <input id="guest-url" readonly style="width:100%">
+      <div class="toolbar"><button type="button" id="guest-copy">リンクをコピー</button><button type="button" id="guest-share" class="secondary">共有</button><a id="guest-open" class="btn secondary" target="_blank" rel="noopener">開いて確認</a></div>
+      <p class="hint">内容はリンクの中にだけ入っていて、サーバーには保存されません。リンクを知っている人は誰でも見られるので、送る相手に注意してください。</p>
+    </div>
+  </form>
 </dialog>
 <dialog id="cam" class="cam">
   <video id="cam-video" playsinline muted autoplay></video>

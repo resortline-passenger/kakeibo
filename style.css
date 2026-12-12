@@ -98,7 +98,7 @@ nav::-webkit-scrollbar { display: none; }
   .bar { grid-template-columns: 6em 1fr 6.5em; }
   /* 取引一覧をカード表示に */
   #list-table tr:first-child { display: none; }
-  #list-table tr.txrow { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "date amt" "desc desc" "meta file" "ops ops"; gap: 2px 8px; padding: 10px 4px; border-bottom: 1px solid var(--line); }
+  #list-table tr.txrow { display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: "chk date amt" "chk desc desc" "chk meta file" "chk ops ops"; gap: 2px 8px; padding: 10px 4px; border-bottom: 1px solid var(--line); }
   #list-table tr.txrow td { border: none; padding: 0; }
   #list-table .c-date { grid-area: date; font-size: 13px; color: var(--muted); }
   #list-table .c-amt { grid-area: amt; font-size: 17px; font-weight: 700; }
@@ -151,3 +151,12 @@ dialog.cam::backdrop { background: #000; }
 .dt { display: flex; gap: 6px; flex-wrap: wrap; }
 .dt input[type=time] { width: 7.5em; }
 #list-table .c-date { font-variant-numeric: tabular-nums; }
+
+/* 取引一覧のチェック・ゲストページ */
+#list-table .c-chk { width: 28px; text-align: center; }
+#list-table .c-chk input { width: 18px; height: 18px; }
+@media (max-width: 720px) { #list-table .c-chk { grid-area: chk; align-self: center; padding-right: 6px; } }
+.selbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.guest-dlg { width: min(560px, 94vw); }
+.guest-dlg h2 { margin-top: 0; }
+.guest-dlg textarea { width: 100%; }
