@@ -35,16 +35,15 @@
   const items = Array.isArray(d.items) ? d.items : [];
   const showCat = items.some(i => i.c), showMemo = items.some(i => i.m);
   const cols = showCat ? 5 : 4;
-  const anyDetail = items.some(i => (Array.isArray(i.n) && i.n.length) || driveId(i.r));
+  // 品名：新しいリンクは["お茶","本"]、以前のリンクは[["品名",金額]]
+  const goods = i => [...new Set((Array.isArray(i.n) ? i.n : []).map(x => String(Array.isArray(x) ? x[0] ?? '' : x ?? '').trim()).filter(Boolean))];
+  const anyDetail = items.some(i => driveId(i.r));
   document.title = d.title || 'ご請求';
 
   const detail = i => {
-    const list = Array.isArray(i.n) ? i.n.filter(x => Array.isArray(x) && x[0]) : [];
     const rid = driveId(i.r);
-    if (!list.length && !rid) return '';
+    if (!rid) return '';
     return `<div class="slide"><div class="inner"><div class="detail-box">
-      ${list.length ? `<div class="goods"><div class="sub">品名（${list.length}点）</div><ul>${list.map(([name, price]) =>
-        `<li><span>${esc(name)}</span>${price != null ? `<span class="num">${yen(price)}</span>` : ''}</li>`).join('')}</ul></div>` : ''}
       ${rid ? `<figure class="receipt"><img data-src="${imgUrl(rid)}" data-view="${viewUrl(rid)}" alt="レシート画像" decoding="async">
         <figcaption>タップで拡大　<a href="${viewUrl(rid)}" target="_blank" rel="noopener noreferrer">Googleドライブで開く</a></figcaption></figure>` : ''}
     </div></div></div>`;
@@ -66,7 +65,7 @@
     <section>
       <div class="list-head"><h2>内訳（${items.length}件）</h2>
         ${anyDetail ? '<button type="button" class="ghost" id="toggle-all">すべて開く</button>' : ''}</div>
-      ${anyDetail ? '<p class="tip">行をタップすると、品名とレシートが表示されます</p>' : ''}
+      ${anyDetail ? '<p class="tip">🧾 の付いた行をタップすると、レシートが表示されます</p>' : ''}
       <table>
         <thead><tr><th>日付</th><th>内容</th>${showCat ? '<th>区分</th>' : ''}<th class="num">金額</th><th class="chev-col"></th></tr></thead>
         <tbody>${items.map((i, k) => {
@@ -74,7 +73,8 @@
           return `<tr class="row${det ? ' has' : ''}" ${det ? `data-k="${k}" tabindex="0" role="button" aria-expanded="false"` : ''}>
             <td class="date">${esc(i.d)}${i.t ? `<br><span class="muted">${esc(i.t)}</span>` : ''}</td>
             <td>${esc(i.p) || '<span class="muted">—</span>'}${showMemo && i.m ? `<div class="muted small">${esc(i.m)}</div>` : ''}
-              ${det ? `<div class="badges">${Array.isArray(i.n) && i.n.length ? `<span class="b">品名 ${i.n.length}点</span>` : ''}${driveId(i.r) ? '<span class="b">🧾 レシート</span>' : ''}</div>` : ''}</td>
+              ${goods(i).length ? `<div class="goods-line">${goods(i).map(esc).join('・')}</div>` : ''}
+              ${det ? '<div class="badges"><span class="b">🧾 レシートを見る</span></div>' : ''}</td>
             ${showCat ? `<td>${esc(i.c)}</td>` : ''}
             <td class="num">${yen(i.a)}</td>
             <td class="chev-col">${det ? '<span class="chev" aria-hidden="true"></span>' : ''}</td></tr>

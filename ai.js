@@ -21,7 +21,7 @@ const AI = (() => {
         total: { type: 'integer' },
         payment_method: { type: 'string', enum: ['cash', 'credit_card', 'paypay', 'suica', 'other_emoney', 'unknown'] },
         category: { type: 'string', enum: categories },
-        items: { type: 'array', items: { type: 'object', required: ['name', 'price'], properties: { name: { type: 'string' }, price: { type: 'integer' } } } },
+        items: { type: 'array', items: { type: 'object', required: ['name', 'price', 'genre'], properties: { name: { type: 'string' }, price: { type: 'integer' }, genre: { type: 'string' } } } },
         note: { type: 'string' },
       },
     };
@@ -35,7 +35,7 @@ const AI = (() => {
 - total: 実際に支払った税込の合計金額（円・整数）。「合計」「お会計」「ご請求額」「お支払金額」の金額。「小計」「お預り」「お釣り」「(内)消費税」「対象額」は合計ではない。読めなければ0
 - payment_method: クレジット/VISA/カード→credit_card、PayPay→paypay、Suica/交通系IC→suica、その他の電子マネー・QR決済→other_emoney、「お預り」「お釣り」がある→cash、不明→unknown
 - category: 候補から最も適切なもの
-- items: 品目名と税込金額（最大20件）
+- items: 品目名(name)と税込金額(price)（最大20件）。genreには、その品物が何かを人に伝えるときのざっくりした一般的な呼び名（2〜6文字程度）を書く。ブランド名から品物の種類を考え、用途や効果ではなく品物そのものの種類を書く。食べ物は「パン」「アイス」「お菓子」「カップ麺」「惣菜」「野菜」のような種類で書く。商品名・ブランド名・容量・味は書かない。例：「伊右衛門 特茶 500ml」→お茶、「紅しゃけおにぎり」→おにぎり、「ボクサーパンツ」→下着、「週刊文春」→本、「アタック詰替」→洗剤、「エリエール」→ティッシュ、「パピコ」→アイス、「超熟 6枚」→パン、「バファリン」→薬
 - note: 画像がかすれて読めない・一部が写っていないなど、人が確認すべき問題があるときだけ短く書く。問題がなければ必ず空文字`;
 
   async function toBase64Jpeg(canvas) {
@@ -218,5 +218,21 @@ const AI = (() => {
     return out;
   }
 
-  return { DEFAULTS, cfg, setCfg, configured, test, warm, analyze, split, findPapers };
+  // 細かい品名を、人に伝えるときのざっくりした呼び名にまとめる（以前に解析したレシート用。文字だけなのですぐ終わる）
+  async function genres(names) {
+    if (!names.length) return [];
+    const j = await call('/api/chat', {
+      model: cfg().model, stream: false, keep_alive: '15m', options: { temperature: 0 },
+      format: { type: 'object', required: ['genres'], properties: { genres: { type: 'array', items: { type: 'string' } } } },
+      messages: [
+        { role: 'system', content: 'レシートの品名の一覧を受け取り、それぞれの品物が何かを、人に伝えるときのざっくりした一般的な呼び名（2〜6文字程度の日本語）で答えてください。同じ順番・同じ個数のgenres配列にします。品名の後ろのかっこ内は買った店（品物の種類を考える参考）。ブランド名から品物の種類を考え、用途や効果ではなく品物そのものの種類を書く。食べ物は「パン」「アイス」「お菓子」「カップ麺」「惣菜」「野菜」のような種類で書く。商品名・ブランド名・容量・味は書かない。例：「伊右衛門 特茶 500ml」→お茶、「紅しゃけおにぎり」→おにぎり、「ボクサーパンツ」→下着、「週刊文春」→本、「アタック詰替」→洗剤、「エリエール」→ティッシュ、「パピコ」→アイス、「超熟 6枚」→パン、「バファリン」→薬' },
+        { role: 'user', content: JSON.stringify(names) },
+      ],
+    });
+    const out = JSON.parse(j.message?.content || '{}').genres;
+    if (!Array.isArray(out) || out.length !== names.length) throw new Error('AIの回答の形が違います');
+    return out.map(g => String(g || '').trim().slice(0, 20));
+  }
+
+  return { DEFAULTS, cfg, setCfg, configured, test, warm, analyze, genres, split, findPapers };
 })();

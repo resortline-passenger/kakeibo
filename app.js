@@ -528,6 +528,22 @@ const Guest = {
     }
     return out;
   },
+  // 以前に解析した取引には「ざっくり品名」が無いので、自宅PCのAIが使えればまとめて作って保存する
+  async fillGenres(btn) {
+    const todo = this.items.filter(t => t.items?.some(i => i.name && !i.genre));
+    if (!todo.length || !AI.configured()) return;
+    // 品名だけだと紛らわしい（「ジャンプ」など）ので、買った店も添えて聞く
+    const key = (t, i) => t.payee ? `${i.name}（${t.payee}）` : i.name;
+    const names = [...new Set(todo.flatMap(t => t.items.filter(i => i.name && !i.genre).map(i => key(t, i))))];
+    btn.textContent = `品名をまとめています…（${names.length}件）`;
+    let map;
+    try { const g = await AI.genres(names); map = new Map(names.map((n, k) => [n, g[k]])); }
+    catch (err) { console.warn('genres', err); return; } // 使えなければ元の品名のまま載せる
+    for (const t of todo) {
+      t.items = t.items.map(i => (i.name && !i.genre && map.get(key(t, i)) ? { ...i, genre: map.get(key(t, i)) } : i));
+      await saveTx(t);
+    }
+  },
   recalc() {
     const f = $('#guest-form'), n = Math.max(1, Math.min(99, parseInt(f.split.value, 10) || 1));
     if (!this.touched) f.amount.value = Math.ceil(this.total / n).toLocaleString('ja-JP'); // 割り切れない端数は切り上げ
@@ -538,12 +554,12 @@ const Guest = {
     if (amount == null || amount <= 0) return toast('請求金額を正しく入力してください');
     const n = Math.max(1, Math.min(99, parseInt(f.split.value, 10) || 1));
     let shared = {};
-    if (f.showReceipt.checked && !f.showReceipt.disabled) {
-      const btn = $('#guest-form button[type=submit]'); btn.disabled = true;
-      try { shared = await this.shareReceipts(btn); }
-      catch (err) { console.error(err); return toast(err.message); }
-      finally { btn.disabled = false; btn.textContent = 'ページを作成'; }
-    }
+    const btn = $('#guest-form button[type=submit]'); btn.disabled = true;
+    try {
+      if (f.showItems.checked) await this.fillGenres(btn);
+      if (f.showReceipt.checked && !f.showReceipt.disabled) shared = await this.shareReceipts(btn);
+    } catch (err) { console.error(err); return toast(err.message); }
+    finally { btn.disabled = false; btn.textContent = 'ページを作成'; }
     const data = {
       v: 1, title: f.title.value.trim() || 'ご請求', to: f.to.value.trim(), from: f.from.value.trim(), msg: f.msg.value.trim(),
       issued: today(), split: n, total: this.total, amount,
@@ -551,7 +567,7 @@ const Guest = {
         d: t.date, t: normTime(t.time), p: t.payee || (t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : ''),
         c: f.showCat.checked ? (t.category || '') : '', m: f.showMemo.checked ? (t.memo || '') : '',
         a: t.kind === 'income' ? -t.amount : t.amount,
-        n: f.showItems.checked && t.items?.some(i => i.name) ? t.items.filter(i => i.name).map(i => [i.name, Number.isFinite(i.price) ? i.price : null]) : undefined,
+        n: f.showItems.checked && t.items?.some(i => i.name) ? [...new Set(t.items.filter(i => i.name).map(i => (i.genre || i.name).trim()))] : undefined, // ざっくり品名（重複なし）
         r: shared[t.fileId] || undefined,
       })),
     };
