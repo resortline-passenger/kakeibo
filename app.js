@@ -637,6 +637,8 @@ const AIBox = {
     this.render();
     const cats = [...new Set([...S.cats.expense, '未分類'])];
     let ok = 0, ng = 0, fatal = '';
+    toast('AIモデルを準備中…（初回は20秒ほどかかります）');
+    try { await AI.warm(); } catch (err) { console.error(err); if (/接続できません|入っていません/.test(err.message)) fatal = err.message; }
     for (const q of queue) {
       const p = await DB.get('pending', q.id);
       if (!p || p.status === 'done' || fatal) { this.analyzing.delete(q.id); continue; } // 他の端末で削除・解析済み／接続できない

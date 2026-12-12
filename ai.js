@@ -49,10 +49,18 @@ const AI = (() => {
   async function call(path, body) {
     const { url } = cfg();
     let res;
-    try {
-      res = await fetch(url + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
-    } catch {
-      throw new Error(`自宅PCのOllama（${url}）に接続できません。Ollamaが起動しているか、接続を許可する設定（OLLAMA_ORIGINS）がされているか、ブラウザで「ローカルネットワークへのアクセス」を許可しているか（アドレスバー左のアイコン → サイトの設定）確認してください`);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        res = await fetch(url + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+        break;
+      } catch (err) {
+        console.warn('Ollama fetch failed', path, attempt, err);
+        // Ollamaにはつながるのに途中で切れた場合（モデル読み込み中など）は、少し待ってやり直す
+        const alive = body && await fetch(url + '/api/version').then(r => r.ok, () => false);
+        if (alive && attempt < 3) { await new Promise(r => setTimeout(r, 2000)); continue; }
+        if (alive) throw new Error('解析の途中でOllamaとの通信が切れました（Ollamaには接続できています）。もう一度「AI解析スタート」を押してください');
+        throw new Error(`自宅PCのOllama（${url}）に接続できません。Ollamaが起動しているか、接続を許可する設定（OLLAMA_ORIGINS）がされているか、ブラウザで「ローカルネットワークへのアクセス」を許可しているか（アドレスバー左のアイコン → サイトの設定）確認してください`);
+      }
     }
     if (!res.ok) {
       const t = await res.text().catch(() => '');
@@ -70,6 +78,9 @@ const AI = (() => {
     if (!names.some(n => n === m || n === m + ':latest')) throw new Error(`Ollamaには接続できましたが、モデル「${m}」が入っていません（入っているモデル：${names.join(', ') || 'なし'}）`);
     return `接続OK（モデル ${m}）`;
   }
+
+  // 解析の前にモデルをGPUに読み込んでおく（初回は20秒ほどかかる）
+  async function warm() { await call('/api/generate', { model: cfg().model, keep_alive: '15m' }); }
 
   // blob: 画像またはPDF
   async function analyze(blob, type, categories) {
@@ -90,5 +101,5 @@ const AI = (() => {
     return out;
   }
 
-  return { DEFAULTS, cfg, setCfg, configured, test, analyze };
+  return { DEFAULTS, cfg, setCfg, configured, test, warm, analyze };
 })();
