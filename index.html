@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <!-- 読み込み・通信できる相手を限定（万一おかしなコードが紛れ込んでも外部にデータを送れないように） -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://accounts.google.com/gsi/client 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' data: https://www.googleapis.com https://accounts.google.com/gsi/ https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://tessdata.projectnaptha.com http://localhost:* http://127.0.0.1:*; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://accounts.google.com/gsi/client; worker-src 'self' blob:; connect-src 'self' https://www.googleapis.com https://accounts.google.com/gsi/ https://cdnjs.cloudflare.com http://localhost:* http://127.0.0.1:*; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#2563eb">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -72,14 +72,12 @@
   <section id="view-receipt" class="view">
     <div class="panel">
       <h2>レシート画像・PDF領収書の取り込み</h2>
-      <p class="hint">画像（スマホで撮影したレシート）やPDFを選ぶと、文字を読み取って日付・金額・店名を下書きします。内容を確認して「登録」してください。原本ファイルも一緒に保存されます。</p>
+      <p class="hint">撮影・選択したレシート画像やPDFは下の「未解析の箱」に溜まり、自宅PCのAIがまとめて日付・時刻・金額・店名・支払方法を読み取ります。複数のレシートを並べて1枚に撮っても、自動で1枚ずつに分けます。内容を確認して「登録」してください。原本ファイルも一緒に保存されます。</p>
       <div class="dropzone" id="receipt-drop">
         ここにファイルをドロップ、または
         <label class="btn">ファイルを選ぶ<input type="file" id="receipt-file" accept="image/*,application/pdf" multiple hidden></label>
         <label class="btn secondary">カメラで撮影<input type="file" id="receipt-camera" accept="image/*" capture="environment" hidden></label>
       </div>
-      <label class="inline" id="receipt-ocr-row"><input type="checkbox" id="receipt-ocr" checked> 画像の文字読み取り（OCR）を行う（初回は言語データのダウンロードに時間がかかります）</label>
-      <p class="hint" id="receipt-mode"></p>
     </div>
     <div id="ai-box"></div>
     <div id="ai-results"></div>
@@ -163,7 +161,6 @@
     <div class="panel" id="ai-panel">
       <h2>AI読み取り（自宅PC）</h2>
       <p class="hint">レシートは「未解析の箱」に溜まり、Googleドライブ経由で自宅PCに届きます。自宅PCで動くAI（Ollama）がまとめて読み取り、結果はスマホにも同期されます。レシート画像は自分のGoogleドライブと自宅PC以外には送られません。</p>
-      <label class="check"><input type="checkbox" id="ai-boxmode"> レシートを未解析の箱に溜める（全端末共通。オフにすると、その場で端末内の簡易読み取り）</label>
       <h3>この端末でAI解析する（自宅PCのみ）</h3>
       <label class="check"><input type="checkbox" id="ai-enabled"> この端末でAI解析する（Ollamaが入っているPCでだけオン）</label>
       <div class="toolbar">

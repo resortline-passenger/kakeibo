@@ -137,10 +137,6 @@ async function showFile(fileId) {
 const LIBS = {
   pdf: ['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e'],
   pdfWorker: ['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js', 'sha384-SnzOobpRMLXZ52iJvZm/C0fYw0OQemTXzTjIsdsfMcrCtCEe9qgzxTd3RSklO5x2'],
-  tesseract: ['https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js', 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F'],
-  tessWorker: ['https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js', 'sha384-zxn+VqofFzXpH99dUb3fa4ywoSBQJPy6/6oEaJHPlblZXr53a0g1Jl6720vgSzB7'],
-  tessCoreSimd: ['https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/tesseract-core-simd-lstm.wasm.js', 'sha384-YM1G+zaWYy9VSRP2C101LCgzh7n3Hqb6OEm9qDoZYgCADsni3nnECskC3WialQB7'],
-  tessCore: ['https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/tesseract-core-lstm.wasm.js', 'sha384-EKWY5JDwphQoyxhvYU7eaCcyQ0EdV6fZK3L2vzfZcv2ichRdNd6pSnyWPNv6fMuR'],
 };
 const LIB_ERR = 'ライブラリを読み込めませんでした（ネット接続を確認してください。内容が改ざんされている場合も読み込みません）: ';
 function loadScript(src, integrity) {
@@ -162,21 +158,6 @@ async function verifiedBlobUrl([url, integrity], suffix = '') {
   const blob = new Blob([await res.arrayBuffer()], { type: 'application/javascript' });
   return (verifiedUrls[url] = URL.createObjectURL(blob) + suffix);
 }
-// WebAssembly SIMD に対応しているか（対応していれば速い版の文字読み取りエンジンを使う）
-const WASM_SIMD = (() => { try { return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])); } catch { return false; } })();
-
-async function ocr(canvasOrImg, onProgress) {
-  await loadScript(...LIBS.tesseract);
-  const [workerPath, corePath] = await Promise.all([
-    verifiedBlobUrl(LIBS.tessWorker),
-    verifiedBlobUrl(WASM_SIMD ? LIBS.tessCoreSimd : LIBS.tessCore, '#.js'), // 末尾が .js だとそのファイルを直接使う
-  ]);
-  const r = await Tesseract.recognize(canvasOrImg, 'jpn+eng', {
-    workerPath, corePath,
-    logger: m => m.status === 'recognizing text' && onProgress?.(Math.round(m.progress * 100)),
-  });
-  return r.data.text;
-}
 async function imageToCanvas(blob, max = 2000) {
   const img = await createImageBitmap(blob);
   const k = Math.min(1, max / Math.max(img.width, img.height));
@@ -189,20 +170,6 @@ async function pdfOpen(buf) {
   await loadScript(...LIBS.pdf);
   pdfjsLib.GlobalWorkerOptions.workerSrc = await verifiedBlobUrl(LIBS.pdfWorker);
   return pdfjsLib.getDocument({ data: buf, isEvalSupported: false }).promise;
-}
-async function pdfText(pdf) {
-  const out = [];
-  for (let p = 1; p <= Math.min(pdf.numPages, 5); p++) {
-    const tc = await (await pdf.getPage(p)).getTextContent();
-    let line = [], lastY = null;
-    for (const it of tc.items) {
-      const y = Math.round(it.transform[5]);
-      if (lastY !== null && Math.abs(y - lastY) > 3) { out.push(line.join(' ')); line = []; }
-      line.push(it.str); lastY = y;
-    }
-    out.push(line.join(' '));
-  }
-  return out.join('\n');
 }
 async function pdfPageCanvas(pdf, scale = 2) {
   const page = await pdf.getPage(1);
@@ -590,80 +557,8 @@ renderers.entry = () => openEntry(null);
 async function receiptAdd(files) {
   if (!files?.length) return;
   files = [...files];
-  // 箱モードなら「未解析の箱」に溜めて自宅PCで解析。オフならその場で簡易読み取り
-  if (await boxMode()) return AIBox.add(files);
-  for (const file of files) receiptItem(file);
-}
-async function receiptItem(file) {
-  const box = document.createElement('div');
-  box.className = 'panel qitem';
-  box.innerHTML = `<div class="thumb"></div><div><div class="status hint">読み込み中…</div><div class="formslot"></div>
-    <details><summary>読み取った文字</summary><pre class="ocrtext"></pre></details></div>`;
-  $('#receipt-queue').prepend(box);
-  const status = m => $('.status', box).innerHTML = m;
-  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-  const buf = await file.arrayBuffer();
-  const hash = await sha256(buf);
-  const base = { kind: 'expense', date: today(), accountId: 'a_cash', category: '未分類', source: isPdf ? 'pdf' : 'receipt' };
-  const form = txForm(base, {
-    submitLabel: '登録',
-    onCancel: () => box.remove(),
-    onSubmit: async (t, _f, form) => {
-      if (sameTx(t).length && !form.dataset.confirmed) {
-        form.dataset.confirmed = '1';
-        return form.setWarn(`同じ日付・金額の取引が既に${sameTx(t).length}件あります（PayPay等で取り込み済みかもしれません）。二重計上でなければもう一度「登録」を押してください。`);
-      }
-      t.fileId = await storeFile(file, buf, hash);
-      await saveTx(t); refreshPayeeList();
-      toast(`登録しました：${t.payee || ''} ${yen(t.amount)}`);
-      box.remove();
-    },
-  });
-  $('.formslot', box).appendChild(form);
-
-  const dupFile = await findFileByHash(hash);
-  if (dupFile) {
-    const used = S.tx.find(t => t.fileId === dupFile.id);
-    form.setWarn(`このファイルは登録済みです${used ? `（${stamp(used.date, used.time)} ${esc(used.payee || '')} ${yen(used.amount)}）` : ''}。二重登録に注意してください。`);
-  }
-
-  try {
-    let text = '', canvas;
-    if (isPdf) {
-      status('PDFを解析中…');
-      const pdf = await pdfOpen(buf.slice(0));
-      canvas = await pdfPageCanvas(pdf, 1.2);
-      text = await pdfText(pdf);
-      if (text.replace(/\s/g, '').length < 15 && $('#receipt-ocr').checked) {
-        status('文字データがないPDFのため画像から読み取り中…');
-        text = await ocr(await pdfPageCanvas(pdf, 2.5), p => status(`文字を読み取り中… ${p}%`));
-      }
-    } else {
-      canvas = await imageToCanvas(file, 1600);
-      $('.thumb', box).appendChild(canvas);
-      if ($('#receipt-ocr').checked) {
-        status('文字を読み取り中…（初回は1分ほどかかることがあります）');
-        text = await ocr(canvas, p => status(`文字を読み取り中… ${p}%`));
-      }
-    }
-    if (isPdf) $('.thumb', box).appendChild(canvas);
-    canvas.addEventListener('click', () => {
-      const url = URL.createObjectURL(file);
-      $('#modal-body').innerHTML = isPdf ? `<iframe src="${url}"></iframe>` : `<img src="${url}">`;
-      $('#modal').showModal();
-    });
-    $('.ocrtext', box).textContent = text || '（読み取りなし）';
-    const r = Parsers.parseReceipt(text);
-    const cur = { ...base, date: r.date || base.date, amount: r.amount || '', payee: r.payee || '' };
-    cur.category = guessCategory(cur.payee);
-    if (cur.category === '交通費') cur.transit = { from: '', to: '' };
-    form.fill(cur);
-    const miss = [!r.date && '日付', !r.amount && '金額', !r.payee && '店名'].filter(Boolean);
-    status(`<b>${esc(file.name)}</b>　${miss.length ? `<span class="ng">${miss.join('・')}を読み取れませんでした。入力してください。</span>` : '<span class="ok">読み取り完了。内容を確認して登録してください。</span>'}`);
-  } catch (err) {
-    console.error(err);
-    status(`<b>${esc(file.name)}</b>　<span class="ng">${esc(err.message)}</span>　手入力で登録できます。`);
-  }
+  // レシートはすべて「未解析の箱」に溜めて、自宅PCのAIで読み取る
+  return AIBox.add(files);
 }
 $('#receipt-file').addEventListener('change', e => { receiptAdd(e.target.files); e.target.value = ''; });
 $('#fab-camera').addEventListener('change', e => { show('receipt'); receiptAdd(e.target.files); e.target.value = ''; });
@@ -725,7 +620,6 @@ const PAY_ACCOUNT = {
   suica: () => (acct('a_suica') ? 'a_suica' : firstOfType('emoney')), other_emoney: () => firstOfType('emoney', 'a_cash'), unknown: () => 'a_cash',
 };
 const PAY_LABEL = { cash: '現金', credit_card: 'クレジットカード', paypay: 'PayPay', suica: 'Suica', other_emoney: '電子マネー', unknown: '不明' };
-async function boxMode() { return (await DB.getMeta('aiCfg', { boxMode: true }))?.boxMode !== false; }
 const AIBox = {
   cards: new Map(), running: false, analyzing: new Set(), urls: new Map(),
   // ローカルにある画像のURL（他の端末で撮ったものはドライブから取得するまで無い）
@@ -807,7 +701,6 @@ const AIBox = {
   async render() {
     const box = $('#ai-box'); if (!box) return;
     const all = (await DB.all('pending')).sort((a, b) => a.addedAt - b.addedAt);
-    if (!await boxMode() && !all.length) { box.innerHTML = ''; return; }
     const waiting = all.filter(p => p.status !== 'done');
     const n = waiting.filter(p => !this.analyzing.has(p.id)).length;
     const can = AI.configured();
@@ -1224,27 +1117,15 @@ $('#acct-add').addEventListener('submit', async e => {
 });
 
 // ---------- 設定 ----------
-renderers.receipt = async () => {
-  const bm = await boxMode();
-  $('#receipt-ocr-row').hidden = bm;
-  $('#receipt-mode').innerHTML = bm
-    ? '<span class="ok">AI読み取りモード</span>：撮影・選択したレシートは下の「未解析の箱」に溜まり、自宅PCのAIでまとめて読み取ります。複数のレシートを並べて1枚に撮っても、自動で1枚ずつに分けます。'
-    : '端末内の簡易読み取り（OCR）を使います。設定画面で「レシートを未解析の箱に溜める」をオンにすると、自宅PCのAIで読み取れます。';
-  AIBox.render();
-};
+renderers.receipt = () => AIBox.render();
 renderers.ai = async () => {
   const c = AI.cfg();
-  $('#ai-boxmode').checked = await boxMode();
   $('#ai-enabled').checked = AI.configured();
   $('#ai-url').value = c.url;
   $('#ai-model').value = c.model;
   $('#ai-status').innerHTML = AI.configured() ? '<span class="ok">この端末でAI解析します</span>' : 'この端末では解析しません（レシートを溜めるだけ）';
 };
 const aiForm = () => ({ url: $('#ai-url').value.trim() || AI.DEFAULTS.url, model: $('#ai-model').value.trim() || AI.DEFAULTS.model, enabled: $('#ai-enabled').checked });
-$('#ai-boxmode').addEventListener('change', async e => {
-  await DB.setMeta('aiCfg', { boxMode: e.target.checked });
-  toast(e.target.checked ? 'レシートを未解析の箱に溜めます（全端末共通）' : 'レシートはその場で簡易読み取りします（全端末共通）');
-});
 $('#ai-save').addEventListener('click', () => { AI.setCfg(aiForm()); renderers.ai(); toast('自宅PCのAI設定を保存しました'); });
 $('#ai-test').addEventListener('click', async () => {
   AI.setCfg(aiForm());

@@ -41,69 +41,7 @@ const Parsers = (() => {
 
   const pad = n => String(n).padStart(2, '0');
   const ymd = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
-  function validDate(y, m, d) {
-    const dt = new Date(y, m - 1, d);
-    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
-  }
 
-  // ---------- レシート / 領収書テキスト ----------
-  function parseReceipt(raw) {
-    const text = nfkc(raw);
-    // OCR が日本語の文字間に入れる余計な空白を除去
-    const lines = text.split(/\r?\n/)
-      .map(l => l.replace(/(?<=[^\x00-\x7F])[ \t]+(?=[^\x00-\x7F])/g, '').trim()).filter(Boolean);
-    const compact = lines.map(l => l.replace(/\s+/g, ''));
-    const res = { date: null, amount: null, payee: null };
-
-    // 日付
-    const joined = compact.join('\n');
-    let m = joined.match(/(20\d{2})[\/\-.年](\d{1,2})[\/\-.月](\d{1,2})/);
-    if (m && validDate(+m[1], +m[2], +m[3])) res.date = ymd(+m[1], +m[2], +m[3]);
-    if (!res.date && (m = joined.match(/(?:令和|R)(\d{1,2}|元)[年.\/](\d{1,2})[月.\/](\d{1,2})/))) {
-      const y = 2018 + (m[1] === '元' ? 1 : +m[1]);
-      if (validDate(y, +m[2], +m[3])) res.date = ymd(y, +m[2], +m[3]);
-    }
-
-    // 金額（キーワードの優先度順）
-    const keys = [
-      [/(合計|総合計|お会計|ご請求額|ご請求金額|領収金額|お支払金額|お支払い金額|支払金額|請求金額|ご利用金額|総額|grandtotal|ordertotal|total|amountdue|amountpaid)/i, 3],
-      [/(税込|お買上|お買い上げ|金額)/, 1],
-    ];
-    const exclude = /(subtotal|tax|小計|対象|お預り|お預かり|預り|釣|おつり|内消費税|消費税等|税額|ポイント|値引|割引|点数)/i;
-    const numIn = s => {
-      const ns = [...s.matchAll(/[¥\\]?(\d{1,3}(?:,\d{3})+|\d+)円?/g)].map(x => parseInt(x[1].replace(/,/g, ''), 10));
-      return ns.filter(n => n > 0 && n < 10000000);
-    };
-    let best = null;
-    compact.forEach((l, i) => {
-      if (exclude.test(l)) return;
-      for (const [re, pri] of keys) {
-        if (!re.test(l)) continue;
-        let ns = numIn(l.replace(re, ' '));
-        if (!ns.length && compact[i + 1] && !exclude.test(compact[i + 1])) ns = numIn(compact[i + 1]);
-        if (ns.length) {
-          const v = ns[ns.length - 1];
-          if (!best || pri > best.pri || (pri === best.pri && v > best.v)) best = { v, pri };
-        }
-        break;
-      }
-    });
-    if (best) res.amount = best.v;
-    else {
-      const yen = [...joined.matchAll(/[¥\\](\d{1,3}(?:,\d{3})+|\d+)|(\d{1,3}(?:,\d{3})+|\d+)円/g)]
-        .map(x => parseInt((x[1] || x[2]).replace(/,/g, ''), 10)).filter(n => n > 0 && n < 10000000);
-      if (yen.length) res.amount = Math.max(...yen);
-    }
-
-    // 店名
-    const skip = /(ご来店|ありがとう|TEL|電話|〒|\d{2,4}[-\/]\d|登録番号|^No\.?|^[\d\s\-:\/.,¥\\円]+$)/i;
-    const shopLike = /(店|株式会社|\(株\)|㈱|有限会社|商店|ストア|マート|薬局|ドラッグ|書店|食堂|カフェ|Cafe|Coffee|ホテル|Amazon|楽天)/i;
-    const cands = lines.map(l => l.replace(/(領収書|領収証|レシート|receipt|invoice|お買上明細|明細書?)/ig, '').trim()).filter(l => l.replace(/\s/g, '').length >= 2 && !skip.test(l));
-    res.payee = (cands.find(l => shopLike.test(l)) || cands[0] || '').slice(0, 40) || null;
-    return res;
-  }
-
-  // ---------- PayPay 取引履歴 CSV ----------
   function parsePayPay(text) {
     const rows = csv(text);
     if (!rows.length) throw new Error('CSVが空です');
@@ -193,5 +131,5 @@ const Parsers = (() => {
     return { rows: rows.filter(r => r.amount != null && r.amount !== 0), gaps };
   }
 
-  return { nfkc, parseYen, decode, csv, parseReceipt, parsePayPay, parseSuica };
+  return { nfkc, parseYen, decode, csv, parsePayPay, parseSuica };
 })();
