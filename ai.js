@@ -52,7 +52,7 @@ const AI = (() => {
     try {
       res = await fetch(url + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
     } catch {
-      throw new Error(`自宅PCのOllama（${url}）に接続できません。Ollamaが起動しているか、接続を許可する設定（OLLAMA_ORIGINS）がされているか確認してください`);
+      throw new Error(`自宅PCのOllama（${url}）に接続できません。Ollamaが起動しているか、接続を許可する設定（OLLAMA_ORIGINS）がされているか、ブラウザで「ローカルネットワークへのアクセス」を許可しているか（アドレスバー左のアイコン → サイトの設定）確認してください`);
     }
     if (!res.ok) {
       const t = await res.text().catch(() => '');
