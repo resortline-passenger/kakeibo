@@ -1,5 +1,5 @@
 // オフライン対応用 Service Worker
-const VERSION = 'v9';
+const VERSION = 'v10';
 const APP = 'kakeibo-app-' + VERSION;
 const LIB = 'kakeibo-lib-v1';
 const SHELL = ['./', 'index.html', 'style.css', 'db.js', 'parsers.js', 'sync.js', 'ai.js', 'app.js', 'manifest.webmanifest',

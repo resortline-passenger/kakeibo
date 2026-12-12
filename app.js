@@ -1026,8 +1026,57 @@ $('#ai-test').addEventListener('click', async () => {
   try { $('#ai-status').innerHTML = `<span class="ok">${esc(await AI.test())}</span>`; }
   catch (err) { $('#ai-status').innerHTML = `<span class="ng">${esc(err.message)}</span>`; }
 });
+// ---------- 取り込んだ明細をまとめて削除 ----------
+const PURGE_GROUPS = [
+  { key: 'receipt', label: 'レシート・PDF', match: t => t.source === 'receipt' || t.source === 'pdf' },
+  { key: 'paypay', label: 'PayPay', match: t => t.source === 'paypay' },
+  { key: 'suica', label: 'Suica（交通費）', match: t => t.source === 'suica' },
+  { key: 'manual', label: '手入力', match: t => !t.source || t.source === 'manual' },
+  { key: 'adjust', label: '残高調整（照合）', match: t => t.source === 'adjust' },
+];
+async function purgeData(txIds, pendIds) {
+  const now = Date.now();
+  const tomb = await DB.getMeta('tombstones', { tx: {}, acct: {} });
+  tomb.tx ||= {}; tomb.pend ||= {};
+  const txSet = new Set(txIds), pendSet = new Set(pendIds);
+  txSet.forEach(id => tomb.tx[id] = now);
+  pendSet.forEach(id => tomb.pend[id] = now);
+  const pend = await DB.all('pending');
+  const goneFiles = [...S.tx.filter(t => txSet.has(t.id)), ...pend.filter(p => pendSet.has(p.id))].map(x => x.fileId).filter(Boolean);
+  S.tx = S.tx.filter(t => !txSet.has(t.id));
+  const keep = new Set([...S.tx, ...pend.filter(p => !pendSet.has(p.id))].map(x => x.fileId).filter(Boolean));
+  await DB.silently(async () => {
+    for (const id of txSet) await DB.del('tx', id);
+    for (const id of pendSet) await DB.del('pending', id);
+    for (const f of new Set(goneFiles)) if (!keep.has(f)) await DB.del('files', f);
+  });
+  await DB.setMeta('tombstones', tomb); // ここで同期が予約され、他の端末・ドライブからも消える
+}
+renderers.purge = async () => {
+  const pend = await DB.all('pending');
+  $('#purge-list').innerHTML = PURGE_GROUPS.map(g => {
+    const n = S.tx.filter(g.match).length;
+    return `<label class="check"><input type="checkbox" value="${g.key}" ${n ? '' : 'disabled'}> ${g.label}（${n}件）</label>`;
+  }).join('') + `<label class="check"><input type="checkbox" value="box" ${pend.length ? '' : 'disabled'}> 未解析の箱（${pend.length}枚）</label>`;
+};
+$('#purge-run').addEventListener('click', async () => {
+  const keys = $$('#purge-list input:checked').map(i => i.value);
+  if (!keys.length) return toast('削除する明細を選んでください');
+  const groups = PURGE_GROUPS.filter(g => keys.includes(g.key));
+  const tx = S.tx.filter(t => groups.some(g => g.match(t)));
+  const pend = keys.includes('box') ? await DB.all('pending') : [];
+  const what = [...groups.map(g => `${g.label} ${S.tx.filter(g.match).length}件`), ...(pend.length ? [`未解析の箱 ${pend.length}枚`] : [])].join('、');
+  const synced = await Sync.enabled();
+  if (!confirm(`次の明細を削除します：\n${what}\n\n添付のレシート画像も削除されます。${synced ? '同期している他の端末とGoogleドライブからも消えます。' : ''}元に戻せません（必要なら先にバックアップを書き出してください）。\n\n本当に削除しますか？`)) return;
+  await purgeData(tx.map(t => t.id), pend.map(p => p.id));
+  refreshPayeeList();
+  toast(`削除しました（${what}）`);
+  renderers.settings();
+});
+
 renderers.settings = async () => {
   renderers.sync();
+  renderers.purge();
   renderers.ai();
   $('#cat-expense').value = S.cats.expense.join('\n');
   $('#cat-income').value = S.cats.income.join('\n');
