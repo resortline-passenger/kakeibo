@@ -270,7 +270,7 @@ const Sync = (() => {
     });
 
     // 添付ファイル：この端末にしかないものをアップロード、どの取引にも使われていないものは削除
-    const usedFiles = new Set([...merged.tx, ...merged.pending].map(t => t.fileId).filter(Boolean));
+    const usedFiles = new Set([...merged.tx, ...merged.pending].flatMap(t => [t.fileId, t.photoId]).filter(Boolean));
     const remoteAtt = new Map(files.filter(f => f.name.startsWith(ATT)).map(f => [f.appProperties?.fileId || f.name.slice(ATT.length), f]));
     const localFiles = await DB.all('files');
     let up = 0;

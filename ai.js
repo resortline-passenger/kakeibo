@@ -79,6 +79,121 @@ const AI = (() => {
     return `接続OK（モデル ${m}）`;
   }
 
+  // ===== 1枚の写真に写った複数のレシートを切り分ける =====
+  // まず画像処理で「背景の上の白い紙」を探し、うまくいかないときだけAIに位置を聞く。
+  // 切り分けたレシートは1枚ずつ解析する（まとめて読ませるより正確なため）
+
+  // 画像処理：明るく色の薄い領域（紙）を塊ごとに見つける。座標は元画像のピクセル
+  function findPapers(img) {
+    const S = 480 / Math.max(img.width, img.height);
+    const w = Math.max(1, Math.round(img.width * S)), h = Math.max(1, Math.round(img.height * S)), N = w * h;
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data;
+    const lum = new Uint8Array(N), hist = new Float64Array(256);
+    for (let i = 0; i < N; i++) {
+      const r = d[i * 4], gg = d[i * 4 + 1], b = d[i * 4 + 2];
+      const sat = Math.max(r, gg, b) - Math.min(r, gg, b);
+      lum[i] = sat > 60 ? 0 : (r * 299 + gg * 587 + b * 114) / 1000 | 0; // 色の濃いもの（木目の机など）は紙ではない
+      hist[lum[i]]++;
+    }
+    // 大津の方法で「紙」と「背景」の境目の明るさを決める
+    let sum = 0; for (let t = 0; t < 256; t++) sum += t * hist[t];
+    let sB = 0, wB = 0, best = -1, th = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t]; if (!wB) continue; const wF = N - wB; if (!wF) break;
+      sB += t * hist[t]; const v = wB * wF * (sB / wB - (sum - sB) / wF) ** 2;
+      if (v > best) { best = v; th = t; }
+    }
+    let m = new Uint8Array(N); for (let i = 0; i < N; i++) m[i] = lum[i] > th ? 1 : 0;
+    const morph = (src, r, dilate) => { // 縦横に分けた最大値／最小値フィルタ
+      const tmp = new Uint8Array(N), out = new Uint8Array(N), edge = dilate ? 0 : 1;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        let acc = dilate ? 0 : 1; for (let k = -r; k <= r; k++) { const xx = x + k; const s = xx < 0 || xx >= w ? edge : src[y * w + xx]; acc = dilate ? (acc | s) : (acc & s); }
+        tmp[y * w + x] = acc;
+      }
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        let acc = dilate ? 0 : 1; for (let k = -r; k <= r; k++) { const yy = y + k; const s = yy < 0 || yy >= h ? edge : tmp[yy * w + x]; acc = dilate ? (acc | s) : (acc & s); }
+        out[y * w + x] = acc;
+      }
+      return out;
+    };
+    m = morph(morph(m, 3, true), 3, false); // 文字のすき間を埋める
+    m = morph(morph(m, 2, false), 2, true); // 接している紙を少し離す
+    const lab = new Int32Array(N), boxes = []; let n = 0;
+    for (let i = 0; i < N; i++) {
+      if (!m[i] || lab[i]) continue;
+      n++; let x0 = w, y0 = h, x1 = 0, y1 = 0, area = 0; const st = [i]; lab[i] = n;
+      while (st.length) {
+        const p = st.pop(), x = p % w, y = (p / w) | 0; area++;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (x > 0 && m[p - 1] && !lab[p - 1]) { lab[p - 1] = n; st.push(p - 1); }
+        if (x < w - 1 && m[p + 1] && !lab[p + 1]) { lab[p + 1] = n; st.push(p + 1); }
+        if (y > 0 && m[p - w] && !lab[p - w]) { lab[p - w] = n; st.push(p - w); }
+        if (y < h - 1 && m[p + w] && !lab[p + w]) { lab[p + w] = n; st.push(p + w); }
+      }
+      const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      if (area < N * 0.015 || area / (bw * bh) < 0.45) continue; // 小さすぎる・形がいびつなものは除く
+      boxes.push({ x0: x0 / S, y0: y0 / S, x1: (x1 + 1) / S, y1: (y1 + 1) / S, touches: (x0 <= 1) + (y0 <= 1) + (x1 >= w - 2) + (y1 >= h - 2) });
+    }
+    return boxes;
+  }
+
+  // 28の倍数の大きさに揃える（AIが返す座標をそのまま使えるように）
+  function fit28(img, maxLong) {
+    const k = Math.min(1, maxLong / Math.max(img.width, img.height));
+    const w = Math.max(28, Math.round(img.width * k / 28) * 28), h = Math.max(28, Math.round(img.height * k / 28) * 28);
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(img, 0, 0, w, h);
+    return c;
+  }
+
+  // AIにレシートの位置を聞く（画像処理でうまく分けられなかったとき）
+  async function aiLocate(img) {
+    const c = fit28(img, 1176);
+    const j = await call('/api/chat', {
+      model: cfg().model, stream: false, keep_alive: '15m', options: { temperature: 0 },
+      messages: [{ role: 'user', content: 'Outline the position of each receipt and output all the coordinates in JSON format.', images: [await toBase64Jpeg(c)] }],
+    });
+    const kx = img.width / c.width, ky = img.height / c.height;
+    return [...(j.message?.content || '').matchAll(/\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]/g)]
+      .map(m => m.slice(1).map(Number)).filter(([a, b, c2, d2]) => c2 > a && d2 > b)
+      .map(([a, b, c2, d2]) => ({ x0: a * kx, y0: b * ky, x1: c2 * kx, y1: d2 * ky, ai: true }))
+      .filter(b => (b.x1 - b.x0) * (b.y1 - b.y0) > img.width * img.height * 0.015);
+  }
+
+  // 左上から読む順に並べる
+  function readingOrder(boxes) {
+    const hMed = boxes.map(b => b.y1 - b.y0).sort((a, b) => a - b)[boxes.length >> 1];
+    return boxes.sort((a, b) => (Math.abs(a.y0 - b.y0) > hMed / 2 ? a.y0 - b.y0 : a.x0 - b.x0));
+  }
+
+  // 戻り値：レシートが2枚以上なら切り抜いた画像（Blob）の配列、1枚なら空配列
+  async function split(blob) {
+    const img = await createImageBitmap(blob);
+    try {
+      const all = findPapers(img);
+      const clean = all.filter(b => b.touches <= 1);
+      const tall = b => { const r = (b.y1 - b.y0) / (b.x1 - b.x0); return r > 1.1 && r < 8; };
+      let boxes;
+      if (clean.length >= 2 && clean.every(tall)) boxes = clean;
+      else if (clean.length === 1 && all.length === 1 && tall(clean[0])) return [];
+      else boxes = await aiLocate(img);
+      if (boxes.length < 2) return [];
+      const out = [];
+      for (const b of readingOrder(boxes)) {
+        const mx = (b.x1 - b.x0) * (b.ai ? 0.08 : 0.03), my = (b.y1 - b.y0) * (b.ai ? 0.06 : 0.03); // AIの範囲は狭めに出がちなので余白を多めに
+        const x0 = Math.max(0, Math.round(b.x0 - mx)), y0 = Math.max(0, Math.round(b.y0 - my));
+        const x1 = Math.min(img.width, Math.round(b.x1 + mx)), y1 = Math.min(img.height, Math.round(b.y1 + my));
+        const k = Math.min(1, 2000 / Math.max(x1 - x0, y1 - y0));
+        const c = document.createElement('canvas'); c.width = Math.round((x1 - x0) * k); c.height = Math.round((y1 - y0) * k);
+        c.getContext('2d').drawImage(img, x0, y0, x1 - x0, y1 - y0, 0, 0, c.width, c.height);
+        out.push(await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85)));
+      }
+      return out;
+    } finally { img.close?.(); }
+  }
+
   // 解析の前にモデルをGPUに読み込んでおく（初回は20秒ほどかかる）
   async function warm() { await call('/api/generate', { model: cfg().model, keep_alive: '15m' }); }
 
@@ -101,5 +216,5 @@ const AI = (() => {
     return out;
   }
 
-  return { DEFAULTS, cfg, setCfg, configured, test, warm, analyze };
+  return { DEFAULTS, cfg, setCfg, configured, test, warm, analyze, split, findPapers };
 })();

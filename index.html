@@ -247,6 +247,17 @@
   <div id="modal-body"></div>
   <form method="dialog"><button>閉じる</button></form>
 </dialog>
+<dialog id="cam" class="cam">
+  <video id="cam-video" playsinline muted autoplay></video>
+  <div id="cam-flash"></div>
+  <p id="cam-msg" class="cam-msg"></p>
+  <div class="cam-bar">
+    <span id="cam-count" class="cam-count">0枚</span>
+    <button type="button" id="cam-shot" class="cam-shot" aria-label="撮影"></button>
+    <button type="button" id="cam-done" class="cam-done">完了</button>
+  </div>
+  <label class="btn secondary cam-fallback" id="cam-fallback" hidden>標準のカメラで撮る<input type="file" id="cam-file" accept="image/*" capture="environment" hidden></label>
+</dialog>
 <div id="toast"></div>
 
 <script src="db.js"></script>

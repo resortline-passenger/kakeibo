@@ -133,3 +133,17 @@ details ol { padding-left: 1.4em; line-height: 1.8; }
 
 label.check{display:block;margin:6px 0}
 .pgrid > p{grid-column:1/-1}
+
+/* 連続撮影モード */
+dialog.cam { padding: 0; width: 100vw; height: 100dvh; max-width: 100vw; max-height: 100dvh; margin: 0; border-radius: 0; background: #000; color: #fff; overflow: hidden; }
+dialog.cam::backdrop { background: #000; }
+#cam-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+#cam-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .25s; }
+#cam-flash.on { opacity: .8; transition: none; }
+.cam-msg { position: absolute; top: calc(10px + env(safe-area-inset-top)); left: 12px; right: 12px; margin: 0; padding: 8px 12px; background: rgba(0,0,0,.55); border-radius: 8px; font-size: 13px; line-height: 1.5; }
+.cam-bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 16px 20px calc(20px + env(safe-area-inset-bottom)); display: flex; align-items: center; justify-content: space-between; background: linear-gradient(transparent, rgba(0,0,0,.7)); }
+.cam-count { min-width: 64px; font-size: 16px; font-weight: bold; }
+.cam-shot { width: 74px; height: 74px; border-radius: 50%; border: 5px solid #fff; background: rgba(255,255,255,.35); padding: 0; }
+.cam-shot:active { background: #fff; }
+.cam-done { min-width: 64px; }
+.cam-fallback { position: absolute; left: 50%; top: 45%; transform: translateX(-50%); }

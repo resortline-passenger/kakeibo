@@ -79,8 +79,9 @@ async function deleteTx(id) {
   const t = S.tx.find(x => x.id === id);
   await addTombstone('tx', id);
   await DB.del('tx', id);
-  if (t?.fileId && !S.tx.some(x => x.id !== id && x.fileId === t.fileId)) await DB.del('files', t.fileId);
   S.tx = S.tx.filter(x => x.id !== id);
+  await AIBox.dropFileIfUnused(t?.fileId);
+  await AIBox.dropFileIfUnused(t?.photoId);
 }
 
 // 過去の同じ店名からカテゴリを推定（学習）
@@ -557,6 +558,49 @@ async function receiptItem(file) {
 }
 $('#receipt-file').addEventListener('change', e => { receiptAdd(e.target.files); e.target.value = ''; });
 $('#fab-camera').addEventListener('change', e => { show('receipt'); receiptAdd(e.target.files); e.target.value = ''; });
+// ---------- 連続撮影モード：カメラを開いたまま何枚でも撮れる ----------
+const Cam = {
+  stream: null, n: 0,
+  hint: 'シャッターを押すたびに未解析の箱に入ります。複数のレシートを並べて1枚に撮ってもOK（自動で分けます）。暗めの机の上に、重ならないように並べると分けやすくなります。',
+  async open() {
+    this.n = 0; this.count();
+    $('#cam-fallback').hidden = true; $('#cam-msg').textContent = 'カメラを起動中…';
+    $('#cam').showModal();
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 4096 }, height: { ideal: 3072 } } });
+      const v = $('#cam-video'); v.srcObject = this.stream; await v.play();
+      $('#cam-msg').textContent = this.hint;
+    } catch (err) {
+      console.warn(err);
+      $('#cam-msg').textContent = `カメラを起動できませんでした（${err.name === 'NotAllowedError' ? 'カメラの使用が許可されていません' : err.message}）。下のボタンで撮影してください。`;
+      $('#cam-fallback').hidden = false;
+    }
+  },
+  count() { $('#cam-count').textContent = `${this.n}枚`; },
+  async shot() {
+    const v = $('#cam-video'); if (!v.videoWidth) return;
+    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0);
+    const fl = $('#cam-flash'); fl.classList.add('on'); setTimeout(() => fl.classList.remove('on'), 60);
+    navigator.vibrate?.(30);
+    this.n++; this.count();
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+    await receiptAdd([new File([blob], `camera-${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().replace(/\D/g, '').slice(0, 14)}-${this.n}.jpg`, { type: 'image/jpeg' })]); // 撮るたびに保存（途中で閉じても失われない）
+  },
+  stop() { this.stream?.getTracks().forEach(t => t.stop()); this.stream = null; $('#cam-video').srcObject = null; },
+  close() { if ($('#cam').open) $('#cam').close(); },
+};
+$('#cam-shot').addEventListener('click', () => Cam.shot());
+$('#cam-done').addEventListener('click', () => Cam.close());
+$('#cam').addEventListener('close', () => { Cam.stop(); if (Cam.n) show('receipt'); });
+$('#cam-file').addEventListener('change', async e => { const files = [...e.target.files]; e.target.value = ''; if (!files.length) return; Cam.n += files.length; Cam.count(); await receiptAdd(files); });
+// 📷ボタン：カメラが使えるブラウザでは連続撮影モード、使えなければ標準のカメラ
+for (const id of ['#fab-camera', '#receipt-camera']) {
+  $(id).closest('label').addEventListener('click', e => {
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    e.preventDefault(); Cam.open();
+  });
+}
 $('#fab-add').addEventListener('click', () => show('entry'));
 $('#receipt-camera').addEventListener('change', e => { receiptAdd(e.target.files); e.target.value = ''; });
 const dz = $('#receipt-drop');
@@ -606,7 +650,7 @@ const AIBox = {
       const buf = await file.arrayBuffer();
       const hash = await sha256(buf);
       const found = await findFileByHash(hash);
-      const inTx = found && S.tx.find(t => t.fileId === found.id);
+      const inTx = found && S.tx.find(t => t.fileId === found.id || t.photoId === found.id);
       const inBox = pend.some(p => p.hash === hash);
       const fileId = await storeFile(file, buf, hash);
       const f = await DB.get('files', fileId);
@@ -621,10 +665,34 @@ const AIBox = {
     toast(`${files.length}枚を箱に入れました`);
     this.render();
   },
+  async splitInto(p, parts) {
+    const kids = [], now = Date.now(), base = (p.name || 'receipt').replace(/\.[^.]+$/, '');
+    for (let i = 0; i < parts.length; i++) {
+      const hash = await sha256(await parts[i].arrayBuffer());
+      const fileId = uid();
+      await DB.put('files', { id: fileId, name: `${base}-${i + 1}.jpg`, type: 'image/jpeg', blob: parts[i], hash, addedAt: now });
+      const k = {
+        id: uid(), fileId, photoId: p.fileId, part: `${i + 1}/${parts.length}`, name: `${base}-${i + 1}.jpg`, type: 'image/jpeg', hash,
+        addedAt: p.addedAt + (i + 1) / 1000, updatedAt: now, status: 'waiting', dup: p.dup || '',
+      };
+      await DB.put('pending', k); kids.push(k);
+    }
+    await addTombstone('pend', p.id);
+    await DB.del('pending', p.id);
+    return kids;
+  },
+  // ファイルがどの取引・箱にも使われていなければ削除
+  async dropFileIfUnused(fileId, exceptPendId) {
+    if (!fileId) return;
+    const used = S.tx.some(t => t.fileId === fileId || t.photoId === fileId) ||
+      (await DB.all('pending')).some(q => q.id !== exceptPendId && (q.fileId === fileId || q.photoId === fileId));
+    if (!used) await DB.del('files', fileId);
+  },
   async discard(p) {
     await addTombstone('pend', p.id);
     await DB.del('pending', p.id);
-    if (!S.tx.some(t => t.fileId === p.fileId)) await DB.del('files', p.fileId);
+    await this.dropFileIfUnused(p.fileId, p.id);
+    await this.dropFileIfUnused(p.photoId, p.id);
     this.render();
   },
   async render() {
@@ -664,11 +732,27 @@ const AIBox = {
     let ok = 0, ng = 0, fatal = '';
     toast('AIモデルを準備中…（初回は20秒ほどかかります）');
     try { await AI.warm(); } catch (err) { console.error(err); if (/接続できません|入っていません/.test(err.message)) fatal = err.message; }
-    for (const q of queue) {
+    for (let qi = 0; qi < queue.length; qi++) {
+      const q = queue[qi];
       const p = await DB.get('pending', q.id);
       if (!p || p.status === 'done' || fatal) { this.analyzing.delete(q.id); continue; } // 他の端末で削除・解析済み／接続できない
       try {
-        p.result = await AI.analyze(await this.blobOf(p), p.type, cats);
+        const blob = await this.blobOf(p);
+        // 1枚の写真に複数のレシートが写っていれば切り分ける（切り抜き済み・PDF・判定済みは除く）
+        if (!p.photoId && p.type !== 'application/pdf' && p.split !== false) {
+          const parts = await AI.split(blob);
+          if (parts.length >= 2 && await DB.get('pending', p.id)) {
+            const kids = await this.splitInto(p, parts);
+            kids.forEach(k => this.analyzing.add(k.id));
+            queue.splice(qi + 1, 0, ...kids);
+            this.analyzing.delete(p.id);
+            toast(`1枚の写真から${parts.length}枚のレシートを見つけました`);
+            this.render();
+            continue;
+          }
+          p.split = false; // 1枚と判定済み（やり直すときは判定を省く）
+        }
+        p.result = await AI.analyze(blob, p.type, cats);
         p.status = 'done'; p.error = ''; ok++;
       } catch (err) {
         console.error(err);
@@ -712,12 +796,17 @@ const AIBox = {
     el.className = 'panel qitem';
     const warn = [!r.is_receipt && 'レシートではない可能性があります', !r.total && '合計金額を読み取れませんでした', this.dateWarn(r), r.note, p.dup].filter(Boolean);
     el.innerHTML = `<div class="thumb"><button type="button" class="small secondary pview">🧾 レシートを表示</button></div>
-      <div><div class="status hint"><b>AI解析結果</b>　支払方法：${PAY_LABEL[r.payment_method] || '不明'}
+      <div><div class="status hint"><b>AI解析結果</b>${p.part ? `（1枚の写真に写った${esc(p.part.split('/')[1])}枚のうち${esc(p.part.split('/')[0])}枚目）` : ''}　支払方法：${PAY_LABEL[r.payment_method] || '不明'}
         ${warn.length ? `<br><span class="ng">⚠ ${warn.map(esc).join(' / ')}</span>` : '<br><span class="ok">内容を確認して登録してください</span>'}</div>
         <div class="formslot"></div>
         ${(r.items || []).length ? `<details><summary>品目（${r.items.length}件）</summary><table>${r.items.map(i => `<tr><td>${esc(i.name)}</td><td class="num">${yen(i.price)}</td></tr>`).join('')}</table></details>` : ''}
       </div>`;
     $('.pview', el).addEventListener('click', () => showFile(p.fileId));
+    if (p.photoId) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'small secondary'; b.textContent = '📷 元の写真';
+      b.addEventListener('click', () => showFile(p.photoId));
+      $('.thumb', el).appendChild(b);
+    }
     if (p.type !== 'application/pdf') this.url(p).then(u => {
       if (!u) return;
       const img = document.createElement('img'); img.src = u; img.alt = '';
@@ -735,6 +824,7 @@ const AIBox = {
         }
         t.items = this.toTx(p).items;
         t.fileId = p.fileId;
+        if (p.photoId) t.photoId = p.photoId;
         t.extId = 'pend:' + p.id; // 2台で同時に登録しても1件にまとまる
         await saveTx(t); refreshPayeeList();
         await addTombstone('pend', p.id);
@@ -1029,7 +1119,7 @@ renderers.receipt = async () => {
   const bm = await boxMode();
   $('#receipt-ocr-row').hidden = bm;
   $('#receipt-mode').innerHTML = bm
-    ? '<span class="ok">AI読み取りモード</span>：撮影・選択したレシートは下の「未解析の箱」に溜まり、自宅PCのAIでまとめて読み取ります。'
+    ? '<span class="ok">AI読み取りモード</span>：撮影・選択したレシートは下の「未解析の箱」に溜まり、自宅PCのAIでまとめて読み取ります。複数のレシートを並べて1枚に撮っても、自動で1枚ずつに分けます。'
     : '端末内の簡易読み取り（OCR）を使います。設定画面で「レシートを未解析の箱に溜める」をオンにすると、自宅PCのAIで読み取れます。';
   AIBox.render();
 };
@@ -1069,9 +1159,10 @@ async function purgeData(txIds, pendIds) {
   txSet.forEach(id => tomb.tx[id] = now);
   pendSet.forEach(id => tomb.pend[id] = now);
   const pend = await DB.all('pending');
-  const goneFiles = [...S.tx.filter(t => txSet.has(t.id)), ...pend.filter(p => pendSet.has(p.id))].map(x => x.fileId).filter(Boolean);
+  const ids = x => [x.fileId, x.photoId];
+  const goneFiles = [...S.tx.filter(t => txSet.has(t.id)), ...pend.filter(p => pendSet.has(p.id))].flatMap(ids).filter(Boolean);
   S.tx = S.tx.filter(t => !txSet.has(t.id));
-  const keep = new Set([...S.tx, ...pend.filter(p => !pendSet.has(p.id))].map(x => x.fileId).filter(Boolean));
+  const keep = new Set([...S.tx, ...pend.filter(p => !pendSet.has(p.id))].flatMap(ids).filter(Boolean));
   await DB.silently(async () => {
     for (const id of txSet) await DB.del('tx', id);
     for (const id of pendSet) await DB.del('pending', id);
