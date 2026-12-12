@@ -33,6 +33,7 @@
   }
 
   const items = Array.isArray(d.items) ? d.items : [];
+  const pct = [10, 20, 30, 40, 50, 60, 70, 80, 90].includes(Number(d.pct)) ? Number(d.pct) : 100; // 一部請求の割合
   const showCat = items.some(i => i.c), showMemo = items.some(i => i.m);
   const cols = showCat ? 5 : 4;
   // 品名：新しいリンクは["お茶","本"]、以前のリンクは[["品名",金額]]
@@ -58,7 +59,8 @@
     <section class="amount">
       <div class="label">ご請求金額</div>
       <div class="value">${yen(d.amount)}</div>
-      ${d.split > 1 ? `<div class="note">合計 ${yen(d.total)} を ${esc(d.split)}人で割った金額です（端数切り上げ）</div>`
+      ${pct < 100 || d.split > 1
+        ? `<div class="note">合計 ${yen(d.total)} の${pct < 100 ? ` <b>${pct}%</b>` : ''}${d.split > 1 ? `を ${esc(d.split)}人で割った` : ''}金額です${Math.round(d.total * pct / 100 / (d.split || 1)) !== d.total * pct / 100 / (d.split || 1) ? '（端数切り上げ）' : ''}</div>`
         : d.amount !== d.total ? `<div class="note">内訳の合計：${yen(d.total)}</div>` : ''}
     </section>
     ${d.msg ? `<section class="msg">${esc(d.msg).replace(/\n/g, '<br>')}</section>` : ''}

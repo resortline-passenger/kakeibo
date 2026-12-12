@@ -611,6 +611,7 @@ const Guest = {
     f.reset();
     f.title.value = m ? `${m.slice(0, 4)}年${+m.slice(5)}月分のご請求` : 'ご請求';
     f.split.value = 1;
+    f.pct.hidden = true;
     this.recalc();
     $('#guest-summary').innerHTML = `<span class="nowrap">チェックした ${this.items.length}件</span><span class="nowrap">（${esc(this.items[0]?.date)} 〜 ${esc(this.items.at(-1)?.date)}）</span>　<span class="nowrap">合計 ${yen(this.total)}</span>`;
     $('#guest-result').hidden = true;
@@ -673,9 +674,15 @@ const Guest = {
       await saveTx(t);
     }
   },
+  pct() {
+    const f = $('#guest-form');
+    const v = parseInt(f.pct.value, 10);
+    return f.mode.value === 'part' && v >= 10 && v <= 90 ? Math.round(v / 10) * 10 : 100;
+  },
   recalc() {
     const f = $('#guest-form'), n = Math.max(1, Math.min(99, parseInt(f.split.value, 10) || 1));
-    if (!this.touched) f.amount.value = Math.ceil(this.total / n).toLocaleString('ja-JP'); // 割り切れない端数は切り上げ
+    // 全額、または一部（10%単位）。割り切れない端数は切り上げ
+    if (!this.touched) f.amount.value = Math.ceil(this.total * this.pct() / (100 * n)).toLocaleString('ja-JP');
   },
   async create() {
     const f = $('#guest-form');
@@ -691,7 +698,7 @@ const Guest = {
     finally { btn.disabled = false; btn.textContent = 'ページを作成'; }
     const data = {
       v: 1, title: f.title.value.trim() || 'ご請求', to: f.to.value.trim(), from: f.from.value.trim(), msg: f.msg.value.trim(),
-      issued: today(), split: n, total: this.total, amount,
+      issued: today(), split: n, pct: this.pct(), total: this.total, amount,
       items: this.items.map(t => ({
         d: t.date, t: normTime(t.time), p: t.payee || (t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : ''),
         c: f.showCat.checked ? (t.category || '') : '', m: f.showMemo.checked ? (t.memo || '') : '',
@@ -734,6 +741,11 @@ $('#guest-unshare').addEventListener('click', async () => {
   } catch (err) { toast(err.message); }
 });
 $('#guest-form').split.addEventListener('input', () => Guest.recalc());
+$('#guest-form').addEventListener('change', e => {
+  const f = e.currentTarget;
+  if (e.target.name === 'mode') { f.pct.hidden = f.mode.value !== 'part'; Guest.touched = false; Guest.recalc(); }
+  if (e.target.name === 'pct') { Guest.touched = false; Guest.recalc(); }
+});
 $('#guest-form').amount.addEventListener('input', () => { Guest.touched = true; });
 $('#guest-form').amount.addEventListener('blur', e => { const v = Parsers.parseYen(e.target.value); if (v != null) e.target.value = Math.abs(v).toLocaleString('ja-JP'); });
 $('#guest-auto').addEventListener('click', () => { Guest.touched = false; Guest.recalc(); });
