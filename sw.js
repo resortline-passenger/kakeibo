@@ -1,7 +1,7 @@
 // オフライン対応用 Service Worker
-const VERSION = 'v11';
+const VERSION = 'v12';
 const APP = 'kakeibo-app-' + VERSION;
-const LIB = 'kakeibo-lib-v1';
+const LIB = 'kakeibo-lib-v2';
 const SHELL = ['./', 'index.html', 'style.css', 'db.js', 'parsers.js', 'sync.js', 'ai.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 // 一度使った外部ライブラリ（PDF解析・文字読み取り）を保存してオフラインでも使えるようにする
@@ -12,7 +12,7 @@ self.addEventListener('install', e => {
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
-    .then(keys => Promise.all(keys.filter(k => k.startsWith('kakeibo-app-') && k !== APP).map(k => caches.delete(k))))
+    .then(keys => Promise.all(keys.filter(k => k.startsWith('kakeibo-') && k !== APP && k !== LIB).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {

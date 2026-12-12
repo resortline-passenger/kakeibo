@@ -132,21 +132,46 @@ async function showFile(fileId) {
   $('#modal').showModal();
 }
 
-function loadScript(src) {
+// 外部ライブラリは中身のハッシュ（SRI）で固定し、配信元で改ざんされていたら実行しない
+const LIBS = {
+  pdf: ['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e'],
+  pdfWorker: ['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js', 'sha384-SnzOobpRMLXZ52iJvZm/C0fYw0OQemTXzTjIsdsfMcrCtCEe9qgzxTd3RSklO5x2'],
+  tesseract: ['https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js', 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F'],
+  tessWorker: ['https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js', 'sha384-zxn+VqofFzXpH99dUb3fa4ywoSBQJPy6/6oEaJHPlblZXr53a0g1Jl6720vgSzB7'],
+  tessCoreSimd: ['https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/tesseract-core-simd-lstm.wasm.js', 'sha384-YM1G+zaWYy9VSRP2C101LCgzh7n3Hqb6OEm9qDoZYgCADsni3nnECskC3WialQB7'],
+  tessCore: ['https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/tesseract-core-lstm.wasm.js', 'sha384-EKWY5JDwphQoyxhvYU7eaCcyQ0EdV6fZK3L2vzfZcv2ichRdNd6pSnyWPNv6fMuR'],
+};
+const LIB_ERR = 'ライブラリを読み込めませんでした（ネット接続を確認してください。内容が改ざんされている場合も読み込みません）: ';
+function loadScript(src, integrity) {
   return new Promise((res, rej) => {
     if ($$('script').some(s => s.src === src)) return res();
     const s = document.createElement('script'); s.src = src; s.onload = res;
-    s.onerror = () => rej(new Error('ライブラリを読み込めませんでした（ネット接続を確認してください）: ' + src));
+    if (integrity) { s.integrity = integrity; s.crossOrigin = 'anonymous'; }
+    s.onerror = () => rej(new Error(LIB_ERR + src));
     document.head.appendChild(s);
   });
 }
-const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
-const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+// Web Worker の中で動くファイルはSRIを指定できないので、ハッシュを確認してから blob URL にして渡す
+const verifiedUrls = {};
+async function verifiedBlobUrl([url, integrity], suffix = '') {
+  if (verifiedUrls[url]) return verifiedUrls[url];
+  let res;
+  try { res = await fetch(url, { integrity, mode: 'cors', credentials: 'omit' }); } catch { throw new Error(LIB_ERR + url); }
+  if (!res.ok) throw new Error(LIB_ERR + url);
+  const blob = new Blob([await res.arrayBuffer()], { type: 'application/javascript' });
+  return (verifiedUrls[url] = URL.createObjectURL(blob) + suffix);
+}
+// WebAssembly SIMD に対応しているか（対応していれば速い版の文字読み取りエンジンを使う）
+const WASM_SIMD = (() => { try { return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])); } catch { return false; } })();
 
 async function ocr(canvasOrImg, onProgress) {
-  await loadScript(TESSERACT);
+  await loadScript(...LIBS.tesseract);
+  const [workerPath, corePath] = await Promise.all([
+    verifiedBlobUrl(LIBS.tessWorker),
+    verifiedBlobUrl(WASM_SIMD ? LIBS.tessCoreSimd : LIBS.tessCore, '#.js'), // 末尾が .js だとそのファイルを直接使う
+  ]);
   const r = await Tesseract.recognize(canvasOrImg, 'jpn+eng', {
+    workerPath, corePath,
     logger: m => m.status === 'recognizing text' && onProgress?.(Math.round(m.progress * 100)),
   });
   return r.data.text;
@@ -160,9 +185,9 @@ async function imageToCanvas(blob, max = 2000) {
   return c;
 }
 async function pdfOpen(buf) {
-  await loadScript(PDFJS);
-  pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
-  return pdfjsLib.getDocument({ data: buf }).promise;
+  await loadScript(...LIBS.pdf);
+  pdfjsLib.GlobalWorkerOptions.workerSrc = await verifiedBlobUrl(LIBS.pdfWorker);
+  return pdfjsLib.getDocument({ data: buf, isEvalSupported: false }).promise;
 }
 async function pdfText(pdf) {
   const out = [];
