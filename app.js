@@ -638,6 +638,7 @@ $('#list-table').addEventListener('change', e => {
 $('#list-q').addEventListener('input', renderers.list);
 $('#list-all-months').addEventListener('click', () => { $('#list-month').value = ''; renderers.list(); });
 $('#list-add-transfer').addEventListener('click', openTransfer);
+$('#list-add-cardpay').addEventListener('click', openCardPay);
 $('#list-ts').addEventListener('click', e => {
   const b = e.target.closest('[data-tsf]'); if (!b) return;
   listTsFilter = listTsFilter === b.dataset.tsf ? '' : b.dataset.tsf; renderers.list();
@@ -844,7 +845,16 @@ $('#guest-share').addEventListener('click', () => navigator.share({ title: $('#g
 function openTransfer() {
   openEntry({ kind: 'transfer', date: today(), time: '', accountId: firstOfType('bank', 'a_bank'), toAccountId: acct('a_paypay') ? 'a_paypay' : firstOfType('emoney'), source: 'manual' }, { transferOnly: true });
 }
-function openEntry(tx, { transferOnly = false } = {}) {
+// クレジットカードの引き落とし＝銀行口座からカードへの振替（カードの支出は利用時に計上済みなので、二重に支出にしない）
+const CARD_PAY = 'クレジットカード引き落とし';
+function openCardPay() {
+  const card = firstOfType('card');
+  if (!acct(card) || acct(card).type !== 'card') return toast('「口座・照合」でクレジットカードの口座を追加してください');
+  // 前回このカードを引き落とした銀行口座を最初に選ぶ
+  const last = S.tx.filter(t => t.kind === 'transfer' && acct(t.toAccountId)?.type === 'card' && t.payee === CARD_PAY).sort((a, b) => b.date.localeCompare(a.date))[0];
+  openEntry({ kind: 'transfer', date: today(), time: '', accountId: last?.accountId && acct(last.accountId) ? last.accountId : firstOfType('bank', 'a_cash'), toAccountId: last?.toAccountId && acct(last.toAccountId) ? last.toAccountId : card, payee: CARD_PAY, source: 'manual' }, { transferOnly: true, cardPay: true });
+}
+function openEntry(tx, { transferOnly = false, cardPay = false } = {}) {
   const editing = !!tx?.id;
   $('#entry-title').textContent = editing ? '取引を編集' : transferOnly ? '資金の振替を追加' : '取引を追加';
   const base = tx || { kind: 'expense', date: today(), accountId: 'a_cash', category: '未分類', source: 'manual' };
@@ -862,7 +872,7 @@ function openEntry(tx, { transferOnly = false } = {}) {
         t.fileId = await storeFile(file, buf, await sha256(buf));
       }
       await saveTx(t); refreshPayeeList();
-      toast(editing ? '保存しました' : transferOnly ? `振替を登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : `登録しました：${yen(t.amount)}`);
+      toast(editing ? '保存しました' : cardPay ? `引き落としを登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : transferOnly ? `振替を登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : `登録しました：${yen(t.amount)}`);
       if (editing || transferOnly) { $('#list-month').value = t.date.slice(0, 7); show('list'); } else openEntry({ ...base, kind: t.kind, accountId: t.accountId, date: t.date, category: '未分類', source: 'manual' });
     },
   });
@@ -872,6 +882,28 @@ function openEntry(tx, { transferOnly = false } = {}) {
     f.elements.payee.placeholder = '例：PayPayへチャージ、生活費を移動（省略可）';
     f.elements.payee.closest('.row').firstElementChild.textContent = '内容';
     $('.lbl-acct', f).textContent = '移動元';
+  }
+  if (cardPay) {
+    $('#entry-title').textContent = 'クレカの引き落としを登録';
+    const to = f.elements.toAccountId, el = n => f.elements[n];
+    [...to.options].forEach(o => { if (acct(o.value)?.type !== 'card') o.remove(); }); // 入金先はカードだけ
+    to.closest('.row').firstElementChild.textContent = 'カード';
+    $('.lbl-acct', f).textContent = '引き落とし口座';
+    el('payee').closest('.row').firstElementChild.textContent = '内容';
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = '<span></span><span class="hint card-due"></span>';
+    el('amount').closest('.row').after(row);
+    let due = 0;
+    const upd = () => {
+      const d = el('date').value || today();
+      due = Math.max(0, -balanceOf(to.value, d)); // カードの残高はマイナス＝未払い
+      $('.card-due', row).innerHTML = due
+        ? `${esc(acctName(to.value))}の未払い残高（${esc(d.slice(5).replace('-', '/'))}までの利用分）：<b>${yen(due)}</b> <button type="button" class="link use-due">この金額を入れる</button><br><span class="small">※締め日以降の利用分は次回の引き落としになります。カード会社の明細の請求額を入れてください</span>`
+        : `${esc(acctName(to.value))}の未払い残高はありません`;
+    };
+    f.addEventListener('change', e => { if (e.target === to || e.target.name === 'date') upd(); });
+    row.addEventListener('click', e => { if (e.target.classList.contains('use-due')) el('amount').value = due.toLocaleString('ja-JP'); });
+    upd();
   }
   if (editing || transferOnly) { $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-entry')); $$('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === 'list')); }
 }

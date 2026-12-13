@@ -1,5 +1,5 @@
 // オフライン対応用 Service Worker
-const VERSION = 'v28';
+const VERSION = 'v29';
 const APP = 'kakeibo-app-' + VERSION;
 const LIB = 'kakeibo-lib-v3'; // 文字読み取りの保存データ（数MB）はこの更新で削除される
 const SHELL = ['./', 'index.html', 'style.css', 'db.js', 'parsers.js', 'sync.js', 'ai.js', 'app.js', 'guest.html', 'guest.js', 'guest.css', 'manifest.webmanifest',
