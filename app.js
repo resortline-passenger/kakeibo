@@ -1980,14 +1980,22 @@ renderers.transit = () => {
   const reimb = rows.filter(t => t.reimburse).reduce((s, t) => s + t.amount, 0);
   $('#transit-summary').innerHTML = [['交通費合計', yen(total)], ['うち精算対象', yen(reimb)], ['件数', rows.length + ' 件']]
     .map(([l, v]) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div></div>`).join('');
-  $('#transit-table').innerHTML = `<tr><th>精算</th><th>日付</th><th>区間</th><th>内容</th><th>支払元</th><th class="num">金額</th><th>メモ（用務先など）</th></tr>` +
+  $('#transit-table').innerHTML = `<tr><th>精算</th><th>日付</th><th>区間</th><th>内容</th><th>支払元</th><th class="num">金額</th><th>メモ（用務先など）</th><th></th></tr>` +
     rows.map(t => `<tr data-id="${t.id}"><td><input type="checkbox" class="rb" ${t.reimburse ? 'checked' : ''}></td><td>${t.date}</td>
       <td>${esc(t.transit?.from || '')}${t.transit?.from || t.transit?.to ? ' → ' : ''}${esc(t.transit?.to || '')}</td>
       <td>${esc(t.payee || '')}</td><td>${esc(acctName(t.accountId))}</td><td class="num">${yen(t.amount)}</td>
-      <td><input class="mm" value="${esc(t.memo || '')}" style="width:100%"></td></tr>`).join('') +
-    (rows.length ? '' : '<tr><td colspan="7" class="muted">この月の交通費はありません（カテゴリ「交通費」の支出が表示されます）。</td></tr>');
+      <td><input class="mm" value="${esc(t.memo || '')}" style="width:100%"></td>
+      <td><button class="small secondary tdel" title="この交通費の取引を削除します">削除</button></td></tr>`).join('') +
+    (rows.length ? '' : '<tr><td colspan="8" class="muted">この月の交通費はありません（カテゴリ「交通費」の支出が表示されます）。</td></tr>');
 };
 ['#transit-month', '#transit-only-reimb'].forEach(s => $(s).addEventListener('change', renderers.transit));
+$('#transit-table').addEventListener('click', async e => {
+  if (!e.target.classList.contains('tdel')) return;
+  const t = S.tx.find(x => x.id === e.target.closest('tr[data-id]')?.dataset.id); if (!t) return;
+  const what = t.transit?.from || t.transit?.to ? `${t.transit.from || ''} → ${t.transit.to || ''}` : t.payee || '';
+  if (!confirm(`${stamp(t.date, t.time)} ${what} ${yen(t.amount)} を削除しますか？（元に戻せません）`)) return;
+  await deleteTx(t.id); toast('削除しました'); renderers.transit();
+});
 $('#transit-table').addEventListener('change', async e => {
   const tr = e.target.closest('tr[data-id]'); if (!tr) return;
   const t = S.tx.find(x => x.id === tr.dataset.id);
