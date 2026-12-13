@@ -537,12 +537,29 @@ async function sealMigrate() {
   if (list.length) await DB.putMany('tx', list);
   await DB.setMeta('sealV1', true, 0);
 }
+// デビットカード払い：銀行の明細に載るのは売上が確定した日なので、買った日から数日遅れることがある
+const DEBIT_LAG = 7;
+const lagDays = (buy, post) => (Date.parse(post) - Date.parse(buy)) / 864e5;
+const debitNear = (buy, post) => { const d = lagDays(buy, post); return d >= -1 && d <= DEBIT_LAG; };
+// 店名が似ているか（明細の「V123456 ﾛｰｿﾝ」とレシートの「ローソン 新宿店」など）。3文字以上の共通部分があれば似ている
+const stripStmt = x => compact(String(x || '').replace(/^\s*(?:V\d+|デビット|ﾃﾞﾋﾞｯﾄ|Visaデビット(?:お支払い)?|JCBデビット)\s*/i, ''));
+function nameSim(a, b) {
+  const x = stripStmt(a), y = stripStmt(b);
+  if (x.length < 3 || y.length < 3) return false;
+  for (let i = 0; i + 3 <= x.length; i++) if (y.includes(x.slice(i, i + 3))) return true;
+  return false;
+}
 // PayPay履歴の取引にレシートをまとめる（日時・金額・口座はPayPay履歴を正とする）
 async function attachReceiptTo(P, t, p) {
   P.fileId = p.fileId; if (p.photoId) P.photoId = p.photoId;
   P.items = t.items;
   if (!P.category || P.category === '未分類') P.category = t.category;
   if (!P.payee) P.payee = t.payee;
+  if (P.source === 'bank') { // 明細の摘要（「V123456 ﾛｰｿﾝ」など）より、レシートの店名・カテゴリ・買った日時の方が分かりやすい
+    P.memo = [P.payee !== t.payee ? `明細：${P.payee}` : '', P.memo].filter(Boolean).join(' / ');
+    if (t.payee) P.payee = t.payee;
+    if (t.category && t.category !== '未分類') P.category = t.category;
+  }
   P.receiptRead = { store: t.payee, ...sealVals(t) }; // レシートで読み取った値（照合の記録）
   P.refs = [...new Set([...(P.refs || []), 'pend:' + p.id])];
   await saveTx(P);
@@ -576,6 +593,26 @@ function refreshPayeeList() {
   if (!dl) { dl = document.createElement('datalist'); dl.id = 'payee-list'; document.body.appendChild(dl); }
   const set = [...new Set(S.tx.map(t => t.payee).filter(Boolean))].slice(-300);
   dl.innerHTML = set.map(p => `<option value="${esc(p)}">`).join('');
+}
+
+// ---------- 入力元（source）別の金額 ----------
+// 支出・収入は残高調整を除く。PayPay履歴・銀行明細にレシートをまとめた取引は「うちレシート付き」として示す
+function srcTable(txs, { link = false } = {}) {
+  const keys = [...Object.keys(SOURCE), ...new Set(txs.map(t => t.source).filter(k => !(k in SOURCE)))];
+  const rows = keys.map(k => {
+    const l = txs.filter(t => (t.source || 'manual') === k);
+    const sum = f => l.filter(f).reduce((s, t) => s + t.amount, 0);
+    const withR = l.filter(t => t.fileId && (k === 'paypay' || k === 'bank') && t.kind === 'expense');
+    return { k, n: l.length, exp: sum(t => t.kind === 'expense' && !isAdj(t)), inc: sum(t => t.kind === 'income' && !isAdj(t)), tr: sum(t => t.kind === 'transfer'),
+      adj: l.filter(isAdj).reduce((s, t) => s + (t.kind === 'income' ? t.amount : -t.amount), 0), withR: withR.length, withRSum: withR.reduce((s, t) => s + t.amount, 0) };
+  }).filter(r => r.n);
+  if (!rows.length) return '<p class="muted">取引はありません。</p>';
+  const tot = rows.reduce((a, r) => ({ n: a.n + r.n, exp: a.exp + r.exp, inc: a.inc + r.inc, tr: a.tr + r.tr }), { n: 0, exp: 0, inc: 0, tr: 0 });
+  const v = (x, c) => x ? `<span class="${c}">${yen(x)}</span>` : '<span class="muted">—</span>';
+  return `<table class="srctable"><tr><th>入力元</th><th class="num">件数</th><th class="num">支出</th><th class="num">収入</th><th class="num">振替</th></tr>`
+    + rows.map(r => `<tr${link ? ` class="srcrow" data-src="${esc(r.k)}" title="${esc(SOURCE[r.k] || r.k)}の取引を一覧で見る"` : ''}><td>${esc(r.k === 'adjust' ? '照合（残高調整）' : SOURCE[r.k] || r.k)}${r.withR ? `<div class="small muted">うちレシート付き ${r.withR}件 ${yen(r.withRSum)}</div>` : ''}</td>
+      <td class="num">${r.n}</td>${r.k === 'adjust' ? `<td class="num muted" colspan="2">${r.adj > 0 ? '+' : ''}${yen(r.adj)}（収支に含めない）</td>` : `<td class="num">${v(r.exp, 'exp')}</td><td class="num">${v(r.inc, 'inc')}</td>`}<td class="num">${v(r.tr, 'muted')}</td></tr>`).join('')
+    + `<tr class="srctotal"><th>合計</th><th class="num">${tot.n}</th><th class="num">${v(tot.exp, 'exp')}</th><th class="num">${v(tot.inc, 'inc')}</th><th class="num">${v(tot.tr, 'muted')}</th></tr></table>`;
 }
 
 // ---------- ホーム ----------
@@ -616,7 +653,14 @@ renderers.dashboard = () => {
   $('#dash-cats').innerHTML = ents.length ? ents.map(([c, v]) =>
     `<div class="bar"><span>${esc(c)}</span><div class="track"><div class="fill" style="width:${(v / max * 100).toFixed(1)}%"></div></div><span class="num">${yen(v)}</span></div>`).join('')
     : '<p class="muted">この月の支出はまだありません。</p>';
+  $('#dash-src').innerHTML = srcTable(txs, { link: true });
 };
+$('#dash-src').addEventListener('click', e => {
+  const tr = e.target.closest('tr[data-src]'); if (!tr) return;
+  $('#list-month').value = $('#dash-month').value || thisMonth();
+  $('#list-account').value = ''; $('#list-cat').value = ''; $('#list-q').value = '';
+  show('list'); $('#list-src').value = tr.dataset.src; renderers.list();
+});
 $('#dash-month').addEventListener('change', renderers.dashboard);
 document.addEventListener('click', e => {
   const g = e.target.dataset?.goto;
@@ -630,8 +674,10 @@ document.addEventListener('click', e => {
 const listUnchecked = new Set();
 let listRows = [];
 renderers.list = () => {
-  const aSel = $('#list-account'), cSel = $('#list-cat');
-  const aVal = aSel.value, cVal = cSel.value;
+  const aSel = $('#list-account'), cSel = $('#list-cat'), sSel = $('#list-src');
+  const aVal = aSel.value, cVal = cSel.value, sVal = sSel.value;
+  sSel.innerHTML = '<option value="">（すべて）</option>' + Object.entries(SOURCE).map(([k, v]) => `<option value="${k}" ${k === sVal ? 'selected' : ''}>${esc(k === 'adjust' ? '照合（残高調整）' : v)}</option>`).join('');
+  sSel.value = sVal;
   aSel.innerHTML = acctOptions(aVal, { blank: true });
   const cats = [...new Set([...S.cats.expense, ...S.cats.income, ADJUST_CAT])];
   cSel.innerHTML = '<option value="">（すべて）</option><option value="__transfer">（振替）</option>' + cats.map(c => `<option ${c === cVal ? 'selected' : ''}>${esc(c)}</option>`).join('');
@@ -641,6 +687,7 @@ renderers.list = () => {
     (!m || t.date.startsWith(m)) &&
     (!aVal || t.accountId === aVal || t.toAccountId === aVal) &&
     (!cVal || (cVal === '__transfer' ? t.kind === 'transfer' : t.category === cVal)) &&
+    (!sVal || (t.source || 'manual') === sVal) &&
     (!q || `${t.payee} ${t.memo} ${t.transit?.from ?? ''} ${t.transit?.to ?? ''}`.toLowerCase().includes(q))
   ).sort((a, b) => b.date.localeCompare(a.date) || normTime(b.time).localeCompare(normTime(a.time)) || b.createdAt - a.createdAt);
   const cnt = { ok: 0, edited: 0, tamper: 0, none: 0 }, merged = base.filter(t => t.source === 'paypay' && t.fileId).length;
@@ -655,6 +702,7 @@ renderers.list = () => {
   const exp = rows.filter(t => t.kind === 'expense' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
   const adj = rows.filter(isAdj).reduce((s, t) => s + (t.kind === 'income' ? t.amount : -t.amount), 0);
   $('#list-total').innerHTML = `${rows.length}件　収入 <span class="inc">${yen(inc)}</span>　支出 <span class="exp">${yen(exp)}</span>${adj ? `　<span class="muted">残高調整 ${adj > 0 ? '+' : ''}${yen(adj)}（収支に含めない）</span>` : ''}`;
+  $('#list-src-sum .tablewrap').innerHTML = srcTable(rows);
   listRows = rows;
   const allOn = rows.length > 0 && rows.every(t => !listUnchecked.has(t.id));
   $('#list-table').innerHTML = `<tr><th class="c-chk"><input type="checkbox" id="list-chk-all" ${allOn ? 'checked' : ''} title="すべて選択・解除" aria-label="すべて選択"></th><th>日付</th><th>種別</th><th>口座</th><th>カテゴリ</th><th>内容</th><th class="num">金額</th><th></th><th></th></tr>` +
@@ -694,7 +742,7 @@ $('#list-table').addEventListener('change', e => {
     updateListSel();
   }
 });
-['#list-month', '#list-account', '#list-cat'].forEach(s => $(s).addEventListener('change', renderers.list));
+['#list-month', '#list-account', '#list-cat', '#list-src'].forEach(s => $(s).addEventListener('change', renderers.list));
 $('#list-q').addEventListener('input', renderers.list);
 $('#list-all-months').addEventListener('click', () => { $('#list-month').value = ''; renderers.list(); });
 $('#list-add-transfer').addEventListener('click', openTransfer);
@@ -1055,14 +1103,14 @@ const PAY_ACCOUNT = {
 function payAccount(r) {
   const m = r.payment_method;
   // AIが支払方法の種類を取り違えても（AEON Pay→クレジットなど）、印字の表記で口座を決める
-  if (m !== 'cash') { const id = acctFor(r.payment_text, ['card', 'emoney']); if (id) return id; }
+  if (m !== 'cash') { const id = acctFor(r.payment_text, ['card', 'emoney', 'bank']); if (id) return id; } // 銀行＝デビットカード
   return (PAY_ACCOUNT[m] || PAY_ACCOUNT.unknown)();
 }
 function payNote(r) {
   if (r.payment_method !== 'credit_card') return '';
   const cards = S.accounts.filter(a => a.type === 'card');
   if (cards.length < 2) return '';
-  if (acctFor(r.payment_text, ['card', 'emoney'])) return '';
+  if (acctFor(r.payment_text, ['card', 'emoney', 'bank'])) return '';
   return `どのカードか特定できませんでした${r.payment_text ? `（印字：${r.payment_text}）` : ''}。口座を選んでください。「口座・照合」の「見分け方」にカード番号の下4桁を登録すると自動で選ばれます`;
 }
 const PAY_LABEL = { cash: '現金', credit_card: 'クレジットカード', paypay: 'PayPay', suica: 'Suica', other_emoney: '電子マネー', unknown: '不明' };
@@ -1277,7 +1325,7 @@ const AIBox = {
         t.items ||= this.toTx(p).items; // 画面で直したざっくり品名を残す
         if (form.dataset.merge) { // 「このPayPay取引にまとめる」を押した
           const P = S.tx.find(x => x.id === form.dataset.merge);
-          if (P) { await attachReceiptTo(P, t, p); toast(`PayPayの取引（${stampLabel(P)}）にレシートをまとめました`); return this.render(); }
+          if (P) { await attachReceiptTo(P, t, p); toast(`${P.source === 'bank' ? '銀行明細' : 'PayPay'}の取引（${stampLabel(P)}）にレシートをまとめました`); return this.render(); }
         }
         if (!form.dataset.confirmed) {
           // 同じレシートの二重登録
@@ -1286,6 +1334,15 @@ const AIBox = {
           // 決済時刻が近いPayPay履歴（まだレシートが付いていないもの）
           const pp = S.tx.filter(x => x.source === 'paypay' && !x.fileId).map(x => ({ x, m: payMatch(t, x) })).filter(c => c.m)
             .sort((a, b) => Math.abs((payMin(a.x) ?? 0) - (payMin(t) ?? 0)) - Math.abs((payMin(b.x) ?? 0) - (payMin(t) ?? 0)));
+          // 先に取り込んだ銀行明細のデビット払い（レシートが付いていないもの）。明細は買った日から数日遅れて載る
+          const bk = S.tx.filter(x => x.source === 'bank' && x.kind === 'expense' && !x.fileId && !isAdj(x) && x.amount === t.amount && debitNear(t.date, x.date))
+            .sort((a, b) => (nameSim(b.payee, t.payee) - nameSim(a.payee, t.payee)) || (dayDiff(a.date, t.date) - dayDiff(b.date, t.date)));
+          const bkSure = bk.filter(x => nameSim(x.payee, t.payee));
+          if (!dupR.length && !pp.length && bkSure.length === 1) {
+            await attachReceiptTo(bkSure[0], t, p);
+            toast(`銀行明細のデビット払い（${stampLabel(bkSure[0])} ${bkSure[0].memo?.match(/明細：([^/]+)/)?.[1]?.trim() || ''}）にレシートをまとめました`);
+            return this.render();
+          }
           const exact = pp.filter(c => c.m === 'time');
           if (!dupR.length && exact.length === 1) {
             await attachReceiptTo(exact[0].x, t, p);
@@ -1299,6 +1356,11 @@ const AIBox = {
               ? `ほぼ同じ時刻にPayPayで <b>${esc(stampLabel(c.x))}</b>（${esc(c.x.payee || '')}）の支払いがあります。金額の読み間違いではありませんか？`
               : `同じ${c.m === 'time' ? '決済時刻' : '日'}・同じ金額のPayPayの取引があります（${esc(`${c.x.payee || ''} ${stampLabel(c.x)}`)}）。`);
             btns.push(`<button type="button" class="small" data-merge="${c.x.id}">${esc(stampLabel(c.x))} のPayPay取引にまとめる</button>`);
+          }
+          for (const x of bk.slice(0, 3)) {
+            const lag = Math.round(lagDays(t.date, x.date));
+            msgs.push(`${esc(acctName(x.accountId))}の明細に同じ金額の支払いがあります（${esc(`${x.payee || ''} ${stampLabel(x)}`)}${lag > 0 ? `、${lag}日後に計上` : ''}）。デビットカードで払ったなら、まとめると二重登録になりません。`);
+            btns.push(`<button type="button" class="small" data-merge="${x.id}">${esc(stampLabel(x))} の明細にまとめる</button>`);
           }
           if (msgs.length) {
             form.dataset.confirmed = '1';
@@ -1535,8 +1597,17 @@ function bankBuild(acctId, rawRows) {
     if (res.dup) { res.note = '取り込み済み'; return res; }
     // 1) 帳簿にこの口座の同じ入出金がある → 登録済み
     const touches = t => out ? ((t.kind === 'expense' || t.kind === 'transfer') && t.accountId === A) : ((t.kind === 'income' && t.accountId === A) || (t.kind === 'transfer' && t.toAccountId === A));
-    const same = S.tx.filter(t => !used.has(t.id) && !isAdj(t) && t.amount === r.amount && touches(t) && near(t, r)).sort((a, b) => dayDiff(a.date, r.date) - dayDiff(b.date, r.date))[0];
-    if (same) { used.add(same.id); res.dup = true; res.note = `登録済み：${same.payee || KIND[same.kind]}（${SOURCE[same.source] || ''} ${stampLabel(same)}）`; return res; }
+    // 支払い：レシートなどで先に登録した分は、明細に数日遅れて載っても同じ支払い（デビット）。店名が似ているものを優先
+    const nearOut = t => out && t.kind === 'expense' && t.source !== 'bank' ? debitNear(t.date, r.date) : near(t, r);
+    const rank = (a, b) => (nameSim(b.payee, desc) - nameSim(a.payee, desc)) || (dayDiff(a.date, r.date) - dayDiff(b.date, r.date));
+    const same = S.tx.filter(t => !used.has(t.id) && !isAdj(t) && t.amount === r.amount && touches(t) && nearOut(t)).sort(rank)[0];
+    if (same) {
+      used.add(same.id); res.dup = true;
+      const lag = Math.round(lagDays(same.date, r.date));
+      res.note = `登録済み：${same.payee || KIND[same.kind]}（${SOURCE[same.source] || ''} ${stampLabel(same)}）${lag > 0 && same.kind === 'expense' ? `。明細には${lag}日後に計上` : ''}`;
+      if (!hasRef(same, ext)) { same.refs = [...new Set([...(same.refs || []), ext])]; saveTx(same); } // 次回からはこの明細行を取り込み済みと判定
+      return res;
+    }
     // 2) PayPayとの資金移動で、PayPay履歴側に別の銀行口座で登録済み → 口座をこの銀行に直す
     const ppT = S.tx.find(t => !used.has(t.id) && t.kind === 'transfer' && t.amount === r.amount && near(t, r)
       && (out ? t.toAccountId === PP && acct(t.accountId)?.type === 'bank' : t.accountId === PP && acct(t.toAccountId)?.type === 'bank'));
@@ -1563,10 +1634,11 @@ function bankBuild(acctId, rawRows) {
       return res;
     }
     // 4) レシートで登録した支払い（支払元が銀行以外）と同じ → 支払元をこの銀行（デビット）に直す
-    const rc = out && S.tx.find(t => !used.has(t.id) && t.kind === 'expense' && (t.source === 'receipt' || t.source === 'pdf' || t.source === 'manual') && t.amount === r.amount && !['bank', 'emoney'].includes(acct(t.accountId)?.type) && near(t, r));
+    const rc = out && S.tx.filter(t => !used.has(t.id) && !isAdj(t) && t.kind === 'expense' && (t.source === 'receipt' || t.source === 'pdf' || t.source === 'manual') && t.amount === r.amount && !['bank', 'emoney'].includes(acct(t.accountId)?.type) && debitNear(t.date, r.date)).sort(rank)[0];
     if (rc) {
       used.add(rc.id);
-      res.note = `登録済みの支払い（${rc.payee || ''} ${stampLabel(rc)}、支払元「${acctName(rc.accountId)}」）と同じ → 支払元を「${acctName(A)}」に直します`;
+      const lag = Math.round(lagDays(rc.date, r.date));
+      res.note = `デビット払い：登録済みの支払い（${rc.payee || ''} ${stampLabel(rc)}、支払元「${acctName(rc.accountId)}」）と同じ${lag > 0 ? `（明細には${lag}日後に計上）` : ''} → 二重登録せず、支払元を「${acctName(A)}」に直します`;
       Object.assign(tx, { kind: 'expense', accountId: A, category: rc.category });
       tx._apply = async () => { rc.accountId = A; rc.refs = [...new Set([...(rc.refs || []), ext])]; await saveTx(rc); };
       return res;
@@ -1851,7 +1923,7 @@ renderers.accounts = () => {
     S.accounts.map(a => {
       const n = S.tx.filter(t => t.accountId === a.id || t.toAccountId === a.id).length;
       return `<tr data-id="${a.id}"><td><input class="nm" value="${esc(a.name)}"></td><td>${TYPE_LABEL[a.type] || a.type}</td>
-        <td>${['card', 'emoney'].includes(a.type) ? `<input class="keys" value="${esc(a.keys || '')}" placeholder="${a.type === 'card' ? '下4桁・表記（例：1234, JCB）' : '表記（例：AEON Pay）'}">` : ''}</td>
+        <td>${['card', 'emoney', 'bank'].includes(a.type) ? `<input class="keys" value="${esc(a.keys || '')}" placeholder="${a.type === 'card' ? '下4桁・表記（例：1234, JCB）' : a.type === 'bank' ? 'デビットカードの下4桁' : '表記（例：AEON Pay）'}">` : ''}</td>
         <td class="num"><input class="ini amt" value="${a.initial}" inputmode="numeric"></td><td class="num">${yen(balanceOf(a.id))}</td><td>${n}</td>
         <td>${n ? '' : '<button class="small secondary delacct">削除</button>'}</td></tr>`;
     }).join('');
