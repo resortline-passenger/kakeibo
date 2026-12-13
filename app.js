@@ -596,21 +596,23 @@ function refreshPayeeList() {
 }
 
 // ---------- 入力元（source）別の金額 ----------
-// 支出・収入は残高調整を除く。PayPay履歴・銀行明細にレシートをまとめた取引は「うちレシート付き」として示す
+// 支出・収入は残高調整を除く。PayPay履歴・銀行明細にレシートをまとめた取引は「レシート」の枠に数える
+const withReceipt = t => !!t.fileId && t.kind === 'expense' && (t.source === 'paypay' || t.source === 'bank');
+const srcOf = t => withReceipt(t) ? 'receipt' : (t.source || 'manual');
 function srcTable(txs, { link = false } = {}) {
-  const keys = [...Object.keys(SOURCE), ...new Set(txs.map(t => t.source).filter(k => !(k in SOURCE)))];
+  const keys = [...Object.keys(SOURCE), ...new Set(txs.map(srcOf).filter(k => !(k in SOURCE)))];
   const rows = keys.map(k => {
-    const l = txs.filter(t => (t.source || 'manual') === k);
+    const l = txs.filter(t => srcOf(t) === k);
     const sum = f => l.filter(f).reduce((s, t) => s + t.amount, 0);
-    const withR = l.filter(t => t.fileId && (k === 'paypay' || k === 'bank') && t.kind === 'expense');
+    const part = by => { const x = l.filter(t => withReceipt(t) && t.source === by); return x.length ? `${by === 'paypay' ? 'PayPay＋レシート' : '銀行明細（デビット）＋レシート'} ${x.length}件 ${yen(x.reduce((s, t) => s + t.amount, 0))}` : ''; };
     return { k, n: l.length, exp: sum(t => t.kind === 'expense' && !isAdj(t)), inc: sum(t => t.kind === 'income' && !isAdj(t)), tr: sum(t => t.kind === 'transfer'),
-      adj: l.filter(isAdj).reduce((s, t) => s + (t.kind === 'income' ? t.amount : -t.amount), 0), withR: withR.length, withRSum: withR.reduce((s, t) => s + t.amount, 0) };
+      adj: l.filter(isAdj).reduce((s, t) => s + (t.kind === 'income' ? t.amount : -t.amount), 0), sub: k === 'receipt' ? [part('paypay'), part('bank')].filter(Boolean).map(x => 'うち' + x).join('<br>') : '' };
   }).filter(r => r.n);
   if (!rows.length) return '<p class="muted">取引はありません。</p>';
   const tot = rows.reduce((a, r) => ({ n: a.n + r.n, exp: a.exp + r.exp, inc: a.inc + r.inc, tr: a.tr + r.tr }), { n: 0, exp: 0, inc: 0, tr: 0 });
   const v = (x, c) => x ? `<span class="${c}">${yen(x)}</span>` : '<span class="muted">—</span>';
   return `<table class="srctable"><tr><th>入力元</th><th class="num">件数</th><th class="num">支出</th><th class="num">収入</th><th class="num">振替</th></tr>`
-    + rows.map(r => `<tr${link ? ` class="srcrow" data-src="${esc(r.k)}" title="${esc(SOURCE[r.k] || r.k)}の取引を一覧で見る"` : ''}><td>${esc(r.k === 'adjust' ? '照合（残高調整）' : SOURCE[r.k] || r.k)}${r.withR ? `<div class="small muted">うちレシート付き ${r.withR}件 ${yen(r.withRSum)}</div>` : ''}</td>
+    + rows.map(r => `<tr${link ? ` class="srcrow" data-src="${esc(r.k)}" title="${esc(SOURCE[r.k] || r.k)}の取引を一覧で見る"` : ''}><td>${esc(r.k === 'adjust' ? '照合（残高調整）' : SOURCE[r.k] || r.k)}${r.sub ? `<div class="small muted">${r.sub}</div>` : ''}</td>
       <td class="num">${r.n}</td>${r.k === 'adjust' ? `<td class="num muted" colspan="2">${r.adj > 0 ? '+' : ''}${yen(r.adj)}（収支に含めない）</td>` : `<td class="num">${v(r.exp, 'exp')}</td><td class="num">${v(r.inc, 'inc')}</td>`}<td class="num">${v(r.tr, 'muted')}</td></tr>`).join('')
     + `<tr class="srctotal"><th>合計</th><th class="num">${tot.n}</th><th class="num">${v(tot.exp, 'exp')}</th><th class="num">${v(tot.inc, 'inc')}</th><th class="num">${v(tot.tr, 'muted')}</th></tr></table>`;
 }
@@ -687,7 +689,7 @@ renderers.list = () => {
     (!m || t.date.startsWith(m)) &&
     (!aVal || t.accountId === aVal || t.toAccountId === aVal) &&
     (!cVal || (cVal === '__transfer' ? t.kind === 'transfer' : t.category === cVal)) &&
-    (!sVal || (t.source || 'manual') === sVal) &&
+    (!sVal || srcOf(t) === sVal) &&
     (!q || `${t.payee} ${t.memo} ${t.transit?.from ?? ''} ${t.transit?.to ?? ''}`.toLowerCase().includes(q))
   ).sort((a, b) => b.date.localeCompare(a.date) || normTime(b.time).localeCompare(normTime(a.time)) || b.createdAt - a.createdAt);
   const cnt = { ok: 0, edited: 0, tamper: 0, none: 0 }, merged = base.filter(t => t.source === 'paypay' && t.fileId).length;
