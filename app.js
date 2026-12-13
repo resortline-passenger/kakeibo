@@ -1927,38 +1927,6 @@ $('#suica-file').addEventListener('change', async e => {
   const text = Parsers.decode(await file.arrayBuffer());
   $('#suica-text').value = text; suicaRun(text);
 });
-// スクショをAIで読み取り、貼り付けと同じ形の文字にして欄に書き出す（直してから読み取り直せる）
-const suicaLine = r => {
-  const md = `${r.y ? `${r.y}/` : ''}${String(r.m).padStart(2, '0')}/${String(r.d).padStart(2, '0')}`;
-  const what = r.type === 'train' ? `入\t${r.from || '?'}\t出\t${r.to || '?'}`
-    : r.type === 'bus' ? `バス\t${r.place.replace(/^バス$/, '')}` : r.type === 'charge' ? `チャージ\t${r.place.replace(/\s*チャージ$/, '')}`
-    : r.type === 'shop' ? `物販\t${r.place.replace(/^物販$/, '')}` : (r.place || 'その他');
-  return `${md}\t${what}\t\\${r.balance.toLocaleString()}\t${r.amount > 0 ? '+' : r.amount < 0 ? '-' : ''}${Math.abs(r.amount).toLocaleString()}`;
-};
-$('#suica-shot').addEventListener('change', async e => {
-  const files = [...e.target.files]; e.target.value = '';
-  if (!files.length) return;
-  const box = $('#suica-preview');
-  if (!AI.configured()) { box.innerHTML = '<div class="alert warn">スクショの読み取りには自宅PCのAIが必要です。「設定」の「レシートのAI解析」でこの端末のAI解析をオンにしてください。</div>'; return; }
-  const rows = [], seen = new Set();
-  try {
-    box.innerHTML = '<div class="alert">AIの準備中…（初回は20秒ほどかかります）</div>';
-    await AI.warm();
-    for (const [i, f] of files.entries()) {
-      const msg = row => { box.innerHTML = `<div class="alert">スクショを読み取り中… ${files.length > 1 ? `${i + 1} / ${files.length}枚目・` : ''}${row || ''}</div>`; };
-      msg();
-      for (const r of await AI.readSuica(f, { onRow: (n, of) => msg(`${n} / ${of}行目`) })) {
-        const key = [r.m, r.d, r.amount, r.balance].join('|');
-        if (!seen.has(key)) { seen.add(key); rows.push(r); }
-      }
-    }
-  } catch (err) { console.error(err); box.innerHTML = `<div class="alert warn">${esc(err.message)}</div>`; return; }
-  if (!rows.length) { box.innerHTML = '<div class="alert warn">履歴を読み取れませんでした。利用履歴の画面（日付・内容・金額・残高が見える所）のスクショか確認してください。</div>'; return; }
-  const text = rows.map(suicaLine).join('\n');
-  $('#suica-text').value = text;
-  suicaRun(text);
-  box.insertAdjacentHTML('afterbegin', `<div class="alert">スクショ ${files.length}枚から ${rows.length}行を読み取りました（AI：${esc(AI.cfg().model)}）。読み間違いがないか、スクショと見比べてください。違う所は上の欄を直して「読み取る」を押し直せます。</div>`);
-});
 // Googleドライブのスプレッドシート（鉄道・バスの一覧）を直接読む
 const SUICA_SHEET_KEY = 'kakeibo-suica-sheet', SUICA_SHEET_DEFAULT = 'SF(電子マネー)利用履歴_鉄道・バス一覧';
 let driveClient = null;
