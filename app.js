@@ -9,6 +9,8 @@ const thisMonth = () => today().slice(0, 7);
 const KIND = { expense: '支出', income: '収入', transfer: '振替' };
 const SOURCE = { manual: '手入力', receipt: 'レシート', pdf: 'PDF', paypay: 'PayPay', suica: 'Suica', bank: '銀行明細', adjust: '照合' };
 const ADJUST_CAT = '残高調整';
+// 残高調整は帳簿と実際の残高の差を合わせるだけの記録。支出・収入の集計や請求には含めない（口座残高には反映する）
+const isAdj = t => t.source === 'adjust' || t.category === ADJUST_CAT;
 
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
@@ -580,9 +582,9 @@ function refreshPayeeList() {
 renderers.dashboard = () => {
   const m = $('#dash-month').value || thisMonth();
   const txs = S.tx.filter(t => t.date.startsWith(m));
-  const inc = txs.filter(t => t.kind === 'income' && t.category !== ADJUST_CAT).reduce((s, t) => s + t.amount, 0);
-  const exp = txs.filter(t => t.kind === 'expense' && t.category !== ADJUST_CAT).reduce((s, t) => s + t.amount, 0);
-  const adj = txs.filter(t => t.category === ADJUST_CAT).reduce((s, t) => s + (t.kind === 'income' ? t.amount : -t.amount), 0);
+  const inc = txs.filter(t => t.kind === 'income' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
+  const exp = txs.filter(t => t.kind === 'expense' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
+  const adj = txs.filter(isAdj).reduce((s, t) => s + (t.kind === 'income' ? t.amount : -t.amount), 0);
   const total = S.accounts.reduce((s, a) => s + balanceOf(a.id), 0);
   $('#dash-summary').innerHTML = [
     ['収入', yen(inc), 'inc'], ['支出', yen(exp), 'exp'], ['収支', yen(inc - exp), inc - exp >= 0 ? 'inc' : 'exp'],
@@ -592,7 +594,7 @@ renderers.dashboard = () => {
   const alerts = [];
   const unc = S.tx.filter(t => t.category === '未分類').length;
   if (unc) alerts.push(`未分類の取引が <b>${unc}件</b> あります。<button class="link" data-goto="list-uncat">確認する</button>`);
-  if (adj) alerts.push(`この月は残高調整（使途不明金）が <b>${yen(adj)}</b> あります。`);
+  if (adj) alerts.push(`この月は残高調整（帳簿と実際の残高の差）が <b>${adj > 0 ? '+' : ''}${yen(adj)}</b> あります（支出・収入には含めていません。原因の取引が分かれば登録し、調整を削除してください）。`);
   for (const a of S.accounts) {
     const r = reconsOf(a.id).at(-1);
     if (!r) alerts.push(`「${esc(a.name)}」はまだ残高照合していません。`);
@@ -608,7 +610,7 @@ renderers.dashboard = () => {
   }).join('')}<tr><th>合計</th><th class="num">${yen(total)}</th></tr></table>`;
 
   const byCat = {};
-  txs.filter(t => t.kind === 'expense' && t.category !== ADJUST_CAT).forEach(t => byCat[t.category] = (byCat[t.category] || 0) + t.amount);
+  txs.filter(t => t.kind === 'expense' && !isAdj(t)).forEach(t => byCat[t.category] = (byCat[t.category] || 0) + t.amount);
   const ents = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
   const max = ents[0]?.[1] || 1;
   $('#dash-cats').innerHTML = ents.length ? ents.map(([c, v]) =>
@@ -649,18 +651,19 @@ renderers.list = () => {
     + chip('edited', '✎ 修正あり') + chip('tamper', '⚠ 要確認') + chip('none', '未確定')
     + (listTsFilter ? '<button type="button" class="link" data-tsf="">絞り込みを解除</button>' : '');
   const rows = listTsFilter ? base.filter(t => (sealState(t) || 'none') === listTsFilter) : base;
-  const inc = rows.filter(t => t.kind === 'income').reduce((s, t) => s + t.amount, 0);
-  const exp = rows.filter(t => t.kind === 'expense').reduce((s, t) => s + t.amount, 0);
-  $('#list-total').innerHTML = `${rows.length}件　収入 <span class="inc">${yen(inc)}</span>　支出 <span class="exp">${yen(exp)}</span>`;
+  const inc = rows.filter(t => t.kind === 'income' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
+  const exp = rows.filter(t => t.kind === 'expense' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
+  const adj = rows.filter(isAdj).reduce((s, t) => s + (t.kind === 'income' ? t.amount : -t.amount), 0);
+  $('#list-total').innerHTML = `${rows.length}件　収入 <span class="inc">${yen(inc)}</span>　支出 <span class="exp">${yen(exp)}</span>${adj ? `　<span class="muted">残高調整 ${adj > 0 ? '+' : ''}${yen(adj)}（収支に含めない）</span>` : ''}`;
   listRows = rows;
   const allOn = rows.length > 0 && rows.every(t => !listUnchecked.has(t.id));
   $('#list-table').innerHTML = `<tr><th class="c-chk"><input type="checkbox" id="list-chk-all" ${allOn ? 'checked' : ''} title="すべて選択・解除" aria-label="すべて選択"></th><th>日付</th><th>種別</th><th>口座</th><th>カテゴリ</th><th>内容</th><th class="num">金額</th><th></th><th></th></tr>` +
     rows.map(t => {
       const sign = t.kind === 'income' ? '+' : t.kind === 'expense' ? '-' : '';
-      const cls = t.kind === 'income' ? 'inc' : t.kind === 'expense' ? 'exp' : 'muted';
+      const cls = isAdj(t) || t.kind === 'transfer' ? 'muted' : t.kind === 'income' ? 'inc' : 'exp';
       const ac = t.kind === 'transfer' ? `${esc(acctName(t.accountId))} → ${esc(acctName(t.toAccountId))}` : esc(acctName(t.accountId));
       const desc = [t.payee, t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : '', t.memo].filter(Boolean).map(esc).join(' / ');
-      return `<tr class="txrow"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}<br>${tsInfo(t).html}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
+      return `<tr class="txrow"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}<br>${tsInfo(t).html}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${isAdj(t) ? '残高調整' : KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
         <td class="c-acct">${ac}</td><td class="c-cat">${esc(t.category || '')}</td><td class="c-desc">${desc || '<span class="muted">（内容なし）</span>'}</td><td class="num c-amt ${cls}">${sign}${yen(t.amount)}</td>
         <td class="c-file">${t.fileId ? `<button class="link" data-file="${t.fileId}" title="添付を表示">📎</button>` : ''}</td>
         <td class="c-ops"><button class="small secondary" data-edit="${t.id}">編集</button> <button class="small secondary" data-del="${t.id}">削除</button></td></tr>`;
@@ -669,11 +672,11 @@ renderers.list = () => {
 };
 // チェックした取引の請求額：支出の合計 − 収入の合計（振替は含めない）
 function billOf(list) {
-  return list.reduce((s, t) => s + (t.kind === 'expense' ? t.amount : t.kind === 'income' ? -t.amount : 0), 0);
+  return list.reduce((s, t) => s + (isAdj(t) ? 0 : t.kind === 'expense' ? t.amount : t.kind === 'income' ? -t.amount : 0), 0);
 }
 function listSelected() { return listRows.filter(t => !listUnchecked.has(t.id)); }
 function updateListSel() {
-  const sel = listSelected(), billable = sel.filter(t => t.kind !== 'transfer');
+  const sel = listSelected(), billable = sel.filter(t => t.kind !== 'transfer' && !isAdj(t));
   const bill = billOf(sel);
   $('#list-sel').innerHTML = `チェック ${sel.length}件　請求対象 <b>${yen(bill)}</b> <span class="muted">（支出 − 収入。振替は含めません）</span>
     <button id="guest-new" class="small" ${billable.length && bill > 0 ? '' : 'disabled'}>ゲストページを作成</button>`;
@@ -730,7 +733,7 @@ const lineBill = (t, pct) => { const a = t.kind === 'income' ? -t.amount : t.amo
 const Guest = {
   items: [], total: 0, billed: 0, pcts: new Map(), touched: false,
   open() {
-    this.items = listSelected().filter(t => t.kind !== 'transfer')
+    this.items = listSelected().filter(t => t.kind !== 'transfer' && !isAdj(t))
       .sort((a, b) => a.date.localeCompare(b.date) || normTime(a.time).localeCompare(normTime(b.time)));
     this.total = billOf(this.items); this.touched = false;
     const f = $('#guest-form'), m = $('#list-month').value;
@@ -1532,7 +1535,7 @@ function bankBuild(acctId, rawRows) {
     if (res.dup) { res.note = '取り込み済み'; return res; }
     // 1) 帳簿にこの口座の同じ入出金がある → 登録済み
     const touches = t => out ? ((t.kind === 'expense' || t.kind === 'transfer') && t.accountId === A) : ((t.kind === 'income' && t.accountId === A) || (t.kind === 'transfer' && t.toAccountId === A));
-    const same = S.tx.filter(t => !used.has(t.id) && t.amount === r.amount && touches(t) && near(t, r)).sort((a, b) => dayDiff(a.date, r.date) - dayDiff(b.date, r.date))[0];
+    const same = S.tx.filter(t => !used.has(t.id) && !isAdj(t) && t.amount === r.amount && touches(t) && near(t, r)).sort((a, b) => dayDiff(a.date, r.date) - dayDiff(b.date, r.date))[0];
     if (same) { used.add(same.id); res.dup = true; res.note = `登録済み：${same.payee || KIND[same.kind]}（${SOURCE[same.source] || ''} ${stampLabel(same)}）`; return res; }
     // 2) PayPayとの資金移動で、PayPay履歴側に別の銀行口座で登録済み → 口座をこの銀行に直す
     const ppT = S.tx.find(t => !used.has(t.id) && t.kind === 'transfer' && t.amount === r.amount && near(t, r)
@@ -1545,7 +1548,7 @@ function bankBuild(acctId, rawRows) {
       return res;
     }
     // 3) 別の銀行の明細で取り込んだ逆向きの入出金 → 自分の口座間の振替にまとめる
-    const pair = S.tx.find(t => !used.has(t.id) && t.source === 'bank' && t.amount === r.amount && t.accountId !== A && dayDiff(t.date, r.date) <= 2
+    const pair = S.tx.find(t => !used.has(t.id) && !isAdj(t) && t.source === 'bank' && t.amount === r.amount && t.accountId !== A && dayDiff(t.date, r.date) <= 2
       && (out ? t.kind === 'income' : t.kind === 'expense'));
     if (pair) {
       used.add(pair.id);
@@ -1867,7 +1870,7 @@ $('#recon-table').addEventListener('click', async e => {
   const actual = Parsers.parseYen($('.actual', tr).value); if (actual == null) return;
   const book = balanceOf(id), diff = actual - book;
   if (e.target.classList.contains('adj')) {
-    if (!confirm(`「${a.name}」に ${yen(diff)} の残高調整取引を記録します。\n原因が分かる場合は、調整ではなく漏れている取引を登録するのがおすすめです。続けますか？`)) return;
+    if (!confirm(`「${a.name}」に ${diff > 0 ? '+' : ''}${yen(diff)} の残高調整を記録します（口座残高には反映しますが、支出・収入には含めません）。\n原因が分かる場合は、調整ではなく漏れている取引を登録するのがおすすめです。続けますか？`)) return;
     await saveTx({ kind: diff > 0 ? 'income' : 'expense', date: today(), amount: Math.abs(diff), accountId: id, category: ADJUST_CAT, payee: '残高調整', memo: `帳簿 ${yen(book)} → 実残高 ${yen(actual)}`, source: 'adjust' });
   }
   (S.recons[id] ||= []).push({ date: today(), actual, book: e.target.classList.contains('adj') ? actual : book, at: Date.now() });
@@ -2076,7 +2079,7 @@ $('#backup-merge').addEventListener('change', async e => {
 $('#csv-export').addEventListener('click', () => {
   const rows = [...S.tx].sort((a, b) => a.date.localeCompare(b.date));
   const lines = [['日付', '時刻', '種別', '金額', '口座', '振替先', 'カテゴリ', '店名・相手', '出発', '到着', 'メモ', '取込元', '精算対象']]
-    .concat(rows.map(t => [t.date, t.time, KIND[t.kind], t.amount, acctName(t.accountId), t.toAccountId ? acctName(t.toAccountId) : '', t.category, t.payee, t.transit?.from, t.transit?.to, t.memo, SOURCE[t.source], t.reimburse ? '○' : '']));
+    .concat(rows.map(t => [t.date, t.time, isAdj(t) ? ADJUST_CAT : KIND[t.kind], isAdj(t) && t.kind === 'expense' ? -t.amount : t.amount, acctName(t.accountId), t.toAccountId ? acctName(t.toAccountId) : '', t.category, t.payee, t.transit?.from, t.transit?.to, t.memo, SOURCE[t.source], t.reimburse ? '○' : '']));
   download(`取引一覧_${today()}.csv`, '﻿' + lines.map(r => r.map(csvCell).join(',')).join('\r\n'), 'text/csv');
 });
 $('#wipe').addEventListener('click', async () => {
