@@ -236,5 +236,62 @@ const AI = (() => {
     return out.map(g => String(g || '').trim().slice(0, 20));
   }
 
-  return { DEFAULTS, cfg, setCfg, configured, test, warm, analyze, genres, split, findPapers };
+  // ===== モバイルSuicaの利用履歴（スクリーンショット）を1行ずつ読み取る =====
+  const SUICA_SCHEMA = {
+    type: 'object', required: ['rows'],
+    properties: {
+      rows: { type: 'array', items: { type: 'object', required: ['date', 'type', 'from', 'to', 'place', 'amount', 'balance'], properties: {
+        date: { type: 'string' }, type: { type: 'string', enum: ['train', 'bus', 'charge', 'shop', 'other'] },
+        from: { type: 'string' }, to: { type: 'string' }, place: { type: 'string' },
+        amount: { type: 'integer' }, balance: { type: 'integer' },
+      } } },
+    },
+  };
+  const SUICA_SYSTEM = `あなたはモバイルSuica（Suicaアプリ・Apple Pay・Googleウォレット）の利用履歴の画面を読み取るアシスタントです。画面に写っている履歴を上から順に、1行も漏らさずJSONで答えてください。
+- date: 利用日。画面に年があれば YYYY-MM-DD、月日だけなら MM-DD
+- type: 電車（「入」「出」の駅名がある、または鉄道の利用）は train、バスは bus、チャージ（「カード」「現金」「チャージ」「オートチャージ」「入金」「ポイント」）は charge、買い物（「物販」、店名）は shop、それ以外は other
+- from / to: 電車の乗った駅（入）と降りた駅（出）を画面の表記のまま。電車以外は空文字
+- place: 電車以外の内容（店名・バス会社・チャージの種類など）を画面の表記のまま。電車なら空文字
+- amount: 利用金額（円・整数）。支払い（運賃・買い物）はマイナス、チャージ・払い戻しはプラス。「−170」「-170円」は -170、「+2,000」は 2000
+- balance: その利用の後の残高（円・整数）。「残高」「¥3,820」などの数字。「差額」や利用金額と取り違えない。書かれていなければ -1
+- 画面の上端・下端で切れていて金額や日付の一部しか見えない行は含めない（推測しない）`;
+  async function readSuicaTile(canvas) {
+    const j = await call('/api/chat', {
+      model: cfg().model, stream: false, keep_alive: '15m', format: SUICA_SCHEMA, options: { temperature: 0 },
+      messages: [
+        { role: 'system', content: SUICA_SYSTEM },
+        { role: 'user', content: `この利用履歴を読み取ってください。（参考：今日は ${today()}）`, images: [await toBase64Jpeg(canvas)] },
+      ],
+    });
+    let out; try { out = JSON.parse(j.message?.content || ''); } catch { throw new Error('AIの回答を読み取れませんでした。もう一度読み取ってください'); }
+    return (out.rows || []).map(r => {
+      const dm = String(r.date || '').match(/(?:(\d{4})\D)?(\d{1,2})\D(\d{1,2})/);
+      return dm && {
+        y: dm[1] ? +dm[1] : null, m: +dm[2], d: +dm[3], type: r.type,
+        from: String(r.from || '').trim(), to: String(r.to || '').trim(), place: String(r.place || '').trim(),
+        amount: Math.round(Number(r.amount) || 0), balance: Number.isFinite(r.balance) && r.balance >= 0 ? r.balance : null,
+      };
+    }).filter(r => r && r.m >= 1 && r.m <= 12 && r.d >= 1 && r.d <= 31 && r.balance != null);
+  }
+  // 縦に長いスクショは重なりを持たせて分割して読み、重なった行は1つにまとめる
+  async function readSuica(blob, { tile = 1.9, overlap = 0.2, maxPx = 1600 } = {}) {
+    const img = await createImageBitmap(blob);
+    const W = img.width, H = img.height, tileH = Math.round(W * tile), step = Math.round(tileH * (1 - overlap));
+    const rows = [], seen = new Set();
+    for (let y = 0; ; y += step) {
+      const h = Math.min(tileH, H - y);
+      const k = Math.min(1, maxPx / Math.max(W, h));
+      const c = document.createElement('canvas'); c.width = Math.round(W * k); c.height = Math.round(h * k);
+      c.getContext('2d').drawImage(img, 0, y, W, h, 0, 0, c.width, c.height);
+      for (const r of await readSuicaTile(c)) {
+        const key = [r.m, r.d, r.amount, r.balance].join('|');
+        if (!seen.has(key)) { seen.add(key); rows.push(r); }
+      }
+      if (y + h >= H) break;
+    }
+    img.close?.();
+    return rows;
+  }
+
+  return { DEFAULTS, cfg, setCfg, configured, test, warm, analyze, genres, split, findPapers, readSuica };
 })();
