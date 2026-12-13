@@ -594,6 +594,7 @@ $('#list-table').addEventListener('change', e => {
 ['#list-month', '#list-account', '#list-cat'].forEach(s => $(s).addEventListener('change', renderers.list));
 $('#list-q').addEventListener('input', renderers.list);
 $('#list-all-months').addEventListener('click', () => { $('#list-month').value = ''; renderers.list(); });
+$('#list-add-transfer').addEventListener('click', openTransfer);
 $('#list-ts').addEventListener('click', e => {
   const b = e.target.closest('[data-tsf]'); if (!b) return;
   listTsFilter = listTsFilter === b.dataset.tsf ? '' : b.dataset.tsf; renderers.list();
@@ -796,29 +797,40 @@ $('#guest-copy').addEventListener('click', async () => {
 $('#guest-share').addEventListener('click', () => navigator.share({ title: $('#guest-form').title.value, url: $('#guest-url').value }).catch(() => {}));
 
 // ---------- 手入力 ----------
-function openEntry(tx) {
+// 資金の振替（口座間の移動）だけは手入力できる
+function openTransfer() {
+  openEntry({ kind: 'transfer', date: today(), time: '', accountId: firstOfType('bank', 'a_bank'), toAccountId: acct('a_paypay') ? 'a_paypay' : firstOfType('emoney'), source: 'manual' }, { transferOnly: true });
+}
+function openEntry(tx, { transferOnly = false } = {}) {
   const editing = !!tx?.id;
-  $('#entry-title').textContent = editing ? '取引を編集' : '取引を追加';
+  $('#entry-title').textContent = editing ? '取引を編集' : transferOnly ? '資金の振替を追加' : '取引を追加';
   const base = tx || { kind: 'expense', date: today(), accountId: 'a_cash', category: '未分類', source: 'manual' };
   const f = txForm(base, {
-    submitLabel: editing ? '保存' : '登録', withFile: !editing || !tx.fileId,
-    onCancel: editing ? () => show('list') : null,
+    submitLabel: editing ? '保存' : '登録', withFile: !transferOnly && (!editing || !tx.fileId),
+    onCancel: editing || transferOnly ? () => show('list') : null,
     onSubmit: async (t, file, form) => {
+      if (transferOnly) t.kind = 'transfer';
       if (!editing && sameTx(t).length && !form.dataset.confirmed) {
         form.dataset.confirmed = '1';
-        return form.setWarn(`同じ日付・金額の${KIND[t.kind]}が既に${sameTx(t).length}件あります。二重登録でなければもう一度「登録」を押してください。`);
+        return form.setWarn(`同じ日付・金額の${KIND[t.kind]}が既に${sameTx(t).length}件あります（PayPay・Suicaの履歴で取り込み済みかもしれません）。二重登録でなければもう一度「登録」を押してください。`);
       }
       if (file) {
         const buf = await file.arrayBuffer();
         t.fileId = await storeFile(file, buf, await sha256(buf));
       }
       await saveTx(t); refreshPayeeList();
-      toast(editing ? '保存しました' : `登録しました：${yen(t.amount)}`);
-      if (editing) show('list'); else openEntry({ ...base, kind: t.kind, accountId: t.accountId, date: t.date, category: '未分類', source: 'manual' });
+      toast(editing ? '保存しました' : transferOnly ? `振替を登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : `登録しました：${yen(t.amount)}`);
+      if (editing || transferOnly) { $('#list-month').value = t.date.slice(0, 7); show('list'); } else openEntry({ ...base, kind: t.kind, accountId: t.accountId, date: t.date, category: '未分類', source: 'manual' });
     },
   });
   $('#entry-form').replaceWith(f); f.id = 'entry-form';
-  if (editing) { $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-entry')); $$('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === 'list')); }
+  if (transferOnly) {
+    $('.seg', f).closest('.row').hidden = true; // 種別は振替に固定
+    f.elements.payee.placeholder = '例：PayPayへチャージ、生活費を移動（省略可）';
+    f.elements.payee.closest('.row').firstElementChild.textContent = '内容';
+    $('.lbl-acct', f).textContent = '移動元';
+  }
+  if (editing || transferOnly) { $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-entry')); $$('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === 'list')); }
 }
 
 // ---------- レシート・PDF ----------
