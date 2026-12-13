@@ -32,7 +32,7 @@ button.danger { background: var(--err); border-color: var(--err); }
 button.small { padding: 2px 8px; font-size: 13px; }
 button.link { background: none; border: none; color: var(--accent); padding: 0 4px; }
 button:disabled { opacity: .5; cursor: default; }
-.monthchips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; max-width: 100%; scrollbar-width: thin; }
+.monthchips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; max-width: 100%; scrollbar-width: thin; margin: 8px 0; }
 .monthchips button { background: #fff; color: var(--accent); border-radius: 999px; padding: 4px 12px; white-space: nowrap; flex: none; font-size: 14px; }
 .monthchips button.on { background: var(--accent); color: #fff; font-weight: 600; }
 .monthchips .yr { align-self: center; font-size: 12px; color: var(--muted); white-space: nowrap; padding-left: 4px; }

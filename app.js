@@ -694,24 +694,32 @@ function assetSummary() {
 }
 
 // ---------- ホーム ----------
-// 対象月のボタン：全期間 ＋ 取引のある月（新しい順。今月は取引がなくても出す）
-function dashMonthChips(m) {
-  const months = [...new Set([thisMonth(), ...S.tx.map(t => t.date.slice(0, 7))])].filter(x => /^\d{4}-\d{2}$/.test(x)).sort().reverse();
-  let html = `<button type="button" data-m="all" class="${m === 'all' ? 'on' : ''}">全期間</button>`, yr = '';
+// 期間のボタン：全期間 ＋ 取引のある月（新しい順。今月と選んでいる月は取引がなくても出す）
+// 値は隠しinputに入れる（ホームは全期間＝'all'、ほかのタブは全期間＝空）
+const MONTH_PICKERS = {
+  dash: { box: '#dash-months', input: '#dash-month', all: 'all', render: () => renderers.dashboard() },
+  list: { box: '#list-months', input: '#list-month', all: '', render: () => renderers.list() },
+  transit: { box: '#transit-months', input: '#transit-month', all: '', render: () => renderers.transit() },
+};
+function drawMonths(key) {
+  const P = MONTH_PICKERS[key], m = $(P.input).value;
+  const months = [...new Set([thisMonth(), m, ...S.tx.map(t => t.date.slice(0, 7))])].filter(x => /^\d{4}-\d{2}$/.test(x)).sort().reverse();
+  let html = `<button type="button" data-m="${P.all}" class="${m === P.all ? 'on' : ''}">全期間</button>`, yr = '';
   for (const x of months) {
     if (x.slice(0, 4) !== yr) { yr = x.slice(0, 4); html += `<span class="yr">${yr}年</span>`; }
     html += `<button type="button" data-m="${x}" class="${x === m ? 'on' : ''}">${+x.slice(5)}月</button>`;
   }
-  $('#dash-months').innerHTML = html;
-  const box = $('#dash-months'), on = $('#dash-months .on'); if (on) box.scrollLeft = Math.max(0, on.offsetLeft - box.offsetLeft - 60);
+  const box = $(P.box); box.innerHTML = html;
+  const on = $('.on', box); if (on) box.scrollLeft = Math.max(0, on.offsetLeft - box.offsetLeft - 60);
 }
-$('#dash-months').addEventListener('click', e => {
+for (const P of Object.values(MONTH_PICKERS)) $(P.box).addEventListener('click', e => {
   const b = e.target.closest('button[data-m]'); if (!b) return;
-  $('#dash-month').value = b.dataset.m; renderers.dashboard();
+  $(P.input).value = b.dataset.m; P.render();
 });
 renderers.dashboard = () => {
-  const m = $('#dash-month').value || thisMonth(), all = m === 'all';
-  dashMonthChips(m);
+  if (!$('#dash-month').value) $('#dash-month').value = thisMonth();
+  const m = $('#dash-month').value, all = m === 'all';
+  drawMonths('dash');
   const txs = all ? S.tx : S.tx.filter(t => t.date.startsWith(m));
   const inc = txs.filter(t => t.kind === 'income' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
   const exp = txs.filter(t => t.kind === 'expense' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
@@ -771,6 +779,7 @@ document.addEventListener('click', e => {
 const listUnchecked = new Set();
 let listRows = [];
 renderers.list = () => {
+  drawMonths('list');
   const aSel = $('#list-account'), cSel = $('#list-cat'), sSel = $('#list-src');
   const aVal = aSel.value, cVal = cSel.value, sVal = sSel.value;
   sSel.innerHTML = '<option value="">（すべて）</option>' + [...Object.entries(SOURCE), ['receipt+pdf', 'レシート＋PDF']].map(([k, v]) => `<option value="${k}" ${k === sVal ? 'selected' : ''}>${esc(k === 'adjust' ? '照合（残高調整）' : v)}</option>`).join('');
@@ -841,7 +850,6 @@ $('#list-table').addEventListener('change', e => {
 });
 ['#list-month', '#list-account', '#list-cat', '#list-src'].forEach(s => $(s).addEventListener('change', renderers.list));
 $('#list-q').addEventListener('input', renderers.list);
-$('#list-all-months').addEventListener('click', () => { $('#list-month').value = ''; renderers.list(); });
 $('#list-add-transfer').addEventListener('click', openTransfer);
 $('#list-add-cardpay').addEventListener('click', openCardPay);
 $('#list-add-charge').addEventListener('click', openCharge);
@@ -1934,6 +1942,7 @@ function suicaRun(text, parsed) {
     box.innerHTML = `<div class="alert ${ok ? 'okbox' : 'warn'}">取り込み完了。履歴の最新残高 <b>${yen(last.balance)}</b>（${last.date}）／帳簿上のSuica残高 <b>${yen(book)}</b>
       ${ok ? '— 一致しています。' : `— 差額 ${yen(last.balance - book)}。開始残高の設定や、取り込み前の履歴・未登録の取引がないか確認してください。<button class="link" data-goto="accounts">残高照合へ</button>`}</div>`;
     $('#suica-text').value = '';
+    drawMonths('transit'); renderTransit(); renderSuicaHist(); // 上の交通費とSuicaの履歴にすぐ反映
   });
 }
 $('#suica-parse').addEventListener('click', () => suicaRun($('#suica-text').value));
@@ -1976,21 +1985,26 @@ $('#suica-sheet-read').addEventListener('click', () => {
   }
   suicaSheetRead();
 });
-renderers.suica = () => {
+function suicaInit() {
   if (!$('#suica-year').value) $('#suica-year').value = new Date().getFullYear();
   if (!$('#suica-sheet').value) $('#suica-sheet').value = localStorage.getItem(SUICA_SHEET_KEY) || SUICA_SHEET_DEFAULT;
   Sync.cfg().then(c => { driveClient = c?.clientId || null; if (driveClient) { Drive.setClient(driveClient); Drive.preload(); } });
   $('#suica-chargefrom').innerHTML = acctOptions($('#suica-chargefrom').value || firstOfType('card', 'a_cash'));
-};
+}
 
 // ---------- 交通費 ----------
 function transitRows() {
-  const m = $('#transit-month').value || thisMonth();
-  return S.tx.filter(t => t.kind === 'expense' && t.category === '交通費' && t.date.startsWith(m) && (!$('#transit-only-reimb').checked || t.reimburse))
+  const m = $('#transit-month').value;
+  return S.tx.filter(t => t.kind === 'expense' && t.category === '交通費' && (!m || t.date.startsWith(m)) && (!$('#transit-only-reimb').checked || t.reimburse))
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
 }
+let transitInit = false;
 renderers.transit = () => {
-  if (!$('#transit-month').value) $('#transit-month').value = thisMonth();
+  if (!transitInit) { transitInit = true; if (!$('#transit-month').value) $('#transit-month').value = thisMonth(); }
+  drawMonths('transit');
+  renderTransit(); renderSuicaHist(); suicaInit();
+};
+function renderTransit() {
   const rows = transitRows();
   const total = rows.reduce((s, t) => s + t.amount, 0);
   const reimb = rows.filter(t => t.reimburse).reduce((s, t) => s + t.amount, 0);
@@ -2002,22 +2016,59 @@ renderers.transit = () => {
       <td>${esc(t.payee || '')}</td><td>${esc(acctName(t.accountId))}</td><td class="num">${yen(t.amount)}</td>
       <td><input class="mm" value="${esc(t.memo || '')}" style="width:100%"></td>
       <td><button class="small secondary tdel" title="この交通費の取引を削除します">削除</button></td></tr>`).join('') +
-    (rows.length ? '' : '<tr><td colspan="8" class="muted">この月の交通費はありません（カテゴリ「交通費」の支出が表示されます）。</td></tr>');
-};
+    (rows.length ? '' : `<tr><td colspan="8" class="muted">${$('#transit-month').value ? 'この月の' : ''}交通費はありません（カテゴリ「交通費」の支出が表示されます）。</td></tr>`);
+}
+// モバイルSuicaの履歴：Suica口座に関わる取引を古い順に足し引きして、各取引の後の残高を出す（表示は新しい順）
+function suicaAcct() { return acct('a_suica') ? 'a_suica' : S.accounts.find(a => a.type === 'emoney' && /suica|スイカ/i.test(a.name))?.id || null; }
+function renderSuicaHist() {
+  const SU = suicaAcct(), box = $('#suica-hist'), m = $('#transit-month').value;
+  if (!SU) { box.innerHTML = '<tr><td class="muted">Suicaの口座がありません（「口座・照合」で電子マネーの口座「モバイルSuica」を追加してください）。</td></tr>'; $('#suica-hist-summary').innerHTML = ''; return; }
+  const list = S.tx.filter(t => t.accountId === SU || t.toAccountId === SU)
+    .sort((a, b) => a.date.localeCompare(b.date) || normTime(a.time).localeCompare(normTime(b.time)) || (a.createdAt || 0) - (b.createdAt || 0));
+  let bal = acct(SU).initial || 0, lastOff = null, firstOff = null;
+  const rows = list.map(t => {
+    const d = t.kind === 'transfer' ? (t.toAccountId === SU ? t.amount : 0) - (t.accountId === SU ? t.amount : 0) : t.kind === 'income' ? t.amount : -t.amount;
+    bal += d;
+    const type = isAdj(t) ? '残高調整' : t.kind === 'transfer' ? (d > 0 ? 'チャージ' : '移動') : t.kind === 'income' ? '払い戻し'
+      : t.transit?.from || t.transit?.to ? (t.payee === 'バス' ? 'バス' : '鉄道') : t.payee === 'バス' ? 'バス' : '物販';
+    const what = t.transit?.from || t.transit?.to ? `${t.transit.from || ''} → ${t.transit.to || ''}`
+      : t.kind === 'transfer' ? `${acctName(d > 0 ? t.accountId : t.toAccountId)}${d > 0 ? 'から' : 'へ'}` : t.payee || '';
+    const sb = t.suicaBalance, off = sb != null ? sb - bal : null;
+    let jump = false;
+    if (off != null) { if (firstOff == null) firstOff = off; else jump = off !== lastOff; lastOff = off; }
+    return { t, d, bal, type, what, jump, prevOff: jump ? off : null };
+  });
+  const shown = rows.filter(r => !m || r.t.date.startsWith(m)).reverse();
+  const use = shown.filter(r => r.d < 0 && r.type !== '移動' && r.type !== '残高調整').reduce((s, r) => s - r.d, 0);
+  const chg = shown.filter(r => r.type === 'チャージ').reduce((s, r) => s + r.d, 0);
+  const note = lastOff ? `<p class="alert warn small">帳簿の残高は、取り込んだSuicaの履歴の残高より <b>${yen(Math.abs(lastOff))}</b> ${lastOff > 0 ? '少なく' : '多く'}なっています。${lastOff === firstOff ? '取り込んだ履歴より前の残高が帳簿に入っていないためです。「口座・照合」でモバイルSuicaの開始残高を直すか、前の履歴も取り込むと合います。' : '⚠ の行の前に、帳簿に無いチャージや支払いがあります（物販は、レシートなど別の取り込みで登録されているか確認してください）。'}<button class="link" data-goto="accounts">口座・照合へ</button></p>` : '';
+  $('#suica-hist-summary').innerHTML = [[m ? 'この月の利用' : '利用の合計', yen(use)], [m ? 'この月のチャージ' : 'チャージの合計', yen(chg)], ['現在の残高（帳簿）', yen(balanceOf(SU))]]
+    .map(([l, v]) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div></div>`).join('') + (note ? `<div style="grid-column:1/-1">${note}</div>` : '');
+  box.innerHTML = `<tr><th>日付</th><th>種別</th><th>内容</th><th class="num">入金・利用</th><th class="num">残高</th><th>入力元</th></tr>` +
+    shown.map(r => {
+      const sb = r.t.suicaBalance, off = r.jump;
+      return `<tr data-id="${r.t.id}"><td class="nowrap">${r.t.date.slice(5).replace('-', '/')}${r.t.date.slice(0, 4) !== String(new Date().getFullYear()) ? `<div class="small muted">${r.t.date.slice(0, 4)}年</div>` : ''}</td>
+        <td>${r.type}</td><td>${esc(r.what)}${r.t.memo && r.type !== '鉄道' ? `<div class="small muted">${esc(r.t.memo)}</div>` : ''}</td>
+        <td class="num"><span class="${r.d > 0 ? 'inc' : 'exp'}">${r.d > 0 ? '+' : '−'}${yen(Math.abs(r.d))}</span></td>
+        <td class="num">${yen(r.bal)}${off ? `<div class="small ng" title="この行の前に帳簿に無い取引があります">⚠ 履歴では ${yen(sb)}</div>` : ''}</td>
+        <td class="small">${esc(SOURCE[r.t.source] || r.t.source || '')}</td></tr>`;
+    }).join('') +
+    (shown.length ? '' : `<tr><td colspan="6" class="muted">${m ? 'この月の' : ''}Suicaの取引はありません。下の「モバイルSuica 利用履歴の取り込み」から取り込めます。</td></tr>`);
+}
 ['#transit-month', '#transit-only-reimb'].forEach(s => $(s).addEventListener('change', renderers.transit));
 $('#transit-table').addEventListener('click', async e => {
   if (!e.target.classList.contains('tdel')) return;
   const t = S.tx.find(x => x.id === e.target.closest('tr[data-id]')?.dataset.id); if (!t) return;
   const what = t.transit?.from || t.transit?.to ? `${t.transit.from || ''} → ${t.transit.to || ''}` : t.payee || '';
   if (!confirm(`${stamp(t.date, t.time)} ${what} ${yen(t.amount)} を削除しますか？（元に戻せません）`)) return;
-  await deleteTx(t.id); toast('削除しました'); renderers.transit();
+  await deleteTx(t.id); toast('削除しました'); renderTransit(); renderSuicaHist();
 });
 $('#transit-table').addEventListener('change', async e => {
   const tr = e.target.closest('tr[data-id]'); if (!tr) return;
   const t = S.tx.find(x => x.id === tr.dataset.id);
   if (e.target.classList.contains('rb')) t.reimburse = e.target.checked;
   if (e.target.classList.contains('mm')) t.memo = e.target.value.trim();
-  await saveTx(t); renderers.transit();
+  await saveTx(t); renderTransit(); renderSuicaHist();
 });
 function download(name, content, type) {
   const a = document.createElement('a');
@@ -2031,7 +2082,7 @@ $('#transit-export').addEventListener('click', () => {
   const lines = [['日付', '出発', '到着', '内容', '金額', '支払元', '精算対象', 'メモ']]
     .concat(rows.map(t => [t.date, t.transit?.from, t.transit?.to, t.payee, t.amount, acctName(t.accountId), t.reimburse ? '○' : '', t.memo]))
     .concat([['合計', '', '', '', rows.reduce((s, t) => s + t.amount, 0)]]);
-  download(`交通費_${$('#transit-month').value}.csv`, '﻿' + lines.map(r => r.map(csvCell).join(',')).join('\r\n'), 'text/csv');
+  download(`交通費_${$('#transit-month').value || '全期間'}.csv`, '﻿' + lines.map(r => r.map(csvCell).join(',')).join('\r\n'), 'text/csv');
 });
 
 // ---------- 口座・照合 ----------
@@ -2323,7 +2374,7 @@ async function doSync(interactive) {
   if (r?.changed) {
     await load(); refreshPayeeList();
     // 入力中の画面は作り直さない
-    const busy = ['entry', 'receipt', 'paypay', 'suica'].includes(currentView) ||
+    const busy = ['entry', 'receipt', 'paypay'].includes(currentView) || (currentView === 'transit' && $('#suica-preview').childElementCount) ||
       (currentView === 'accounts' && $$('#recon-table .actual').some(i => i.value)) || document.activeElement?.matches('input,textarea,select');
     if (!busy) renderers[currentView]?.();
     else if (r.pendingChanged && currentView === 'receipt') renderers.receipt();

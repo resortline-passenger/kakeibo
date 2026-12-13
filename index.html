@@ -24,9 +24,8 @@
     <button data-view="list">取引一覧</button>
     <button data-view="receipt">レシート・PDF</button>
     <button data-view="paypay">PayPay</button>
-    <button data-view="suica">Suica</button>
     <button data-view="bank">銀行明細</button>
-    <button data-view="transit">交通費</button>
+    <button data-view="transit">交通費・Suica</button>
     <button data-view="accounts">口座・照合</button>
     <button data-view="settings">設定</button>
   </nav>
@@ -51,13 +50,13 @@
 
   <!-- 取引一覧 -->
   <section id="view-list" class="view">
+    <input type="hidden" id="list-month">
+    <div class="monthchips" id="list-months" role="group" aria-label="月"></div>
     <div class="toolbar">
-      <label>月 <input type="month" id="list-month"></label>
       <label>口座 <select id="list-account"></select></label>
       <label>カテゴリ <select id="list-cat"></select></label>
       <label>入力元 <select id="list-src"></select></label>
       <label>検索 <input type="search" id="list-q" placeholder="店名・メモ"></label>
-      <button id="list-all-months" class="secondary">全期間</button>
       <button id="list-add-transfer" title="口座間の資金の移動を手入力">＋ 資金の振替</button>
       <button id="list-add-charge" title="銀行・カード・現金から電子マネー（PayPay・Suica・イオンペイ・スターバックスカードなど）へのチャージ">＋ チャージ</button>
       <button id="list-add-cardpay" title="銀行口座からクレジットカード代金の引き落とし">＋ クレカの引き落とし</button>
@@ -106,8 +105,39 @@
     <div id="paypay-preview"></div>
   </section>
 
-  <!-- Suica -->
-  <section id="view-suica" class="view">
+  <!-- 交通費 -->
+  <section id="view-bank" class="view">
+    <div class="panel">
+      <h2>銀行明細（CSV・PDF）</h2>
+      <p class="hint">銀行のWebサイトの入出金明細からダウンロードしたCSV（三井住友銀行など）またはPDF（PayPay銀行の「取引明細照会」など）を選んでください。見出しに日付・出金・入金・残高がある形式に対応しています。帳簿と照らし合わせて「登録済み」「口座間・電子マネーとの資金移動」「カードの引き落とし」「払い戻し」「帳簿に無い入出金（登録漏れ）」に分けます。同じCSVや期間が重なるCSVを何度取り込んでも二重登録になりません。</p>
+      <div class="toolbar">
+        <label>口座 <select id="bank-acct"></select></label>
+        <label class="btn">CSV・PDFを選ぶ<input type="file" id="bank-file" accept=".csv,text/csv,.pdf,application/pdf" hidden></label>
+        <label class="inline"><input type="checkbox" id="bank-bal" checked> 明細の残高も「口座・照合」に記録する</label>
+      </div>
+    </div>
+    <div id="bank-preview"></div>
+  </section>
+
+  <!-- 交通費・Suica -->
+  <section id="view-transit" class="view">
+    <input type="hidden" id="transit-month">
+    <div class="monthchips" id="transit-months" role="group" aria-label="月"></div>
+    <div class="panel">
+      <h2>交通費</h2>
+      <div class="toolbar">
+        <label class="inline"><input type="checkbox" id="transit-only-reimb"> 精算対象のみ</label>
+        <button id="transit-export">精算用CSVを書き出す</button>
+      </div>
+      <div class="cards" id="transit-summary"></div>
+      <div class="tablewrap"><table id="transit-table"></table></div>
+    </div>
+    <div class="panel">
+      <h2>モバイルSuicaの履歴</h2>
+      <p class="hint">帳簿に登録したSuicaの利用・チャージ・払い戻しを、Suicaアプリの履歴と同じように新しい順に並べます。残高は帳簿から計算した、その取引の後の残高です（取り込んだ履歴の残高と違う行には ⚠ が付きます）。</p>
+      <div class="cards" id="suica-hist-summary"></div>
+      <div class="tablewrap"><table id="suica-hist"></table></div>
+    </div>
     <div class="panel">
       <h2>モバイルSuica 利用履歴の取り込み</h2>
       <p class="hint">モバイルSuica会員メニュー（またはSuicaアプリ）の「SF（電子マネー）利用履歴」の表をコピーして貼り付けるか、CSVファイルを選ぶか、下のGoogleドライブのスプレッドシートから読み取ってください。残高の連続性をチェックして、履歴の抜けを検出します。</p>
@@ -125,30 +155,6 @@
       </div>
     </div>
     <div id="suica-preview"></div>
-  </section>
-
-  <!-- 交通費 -->
-  <section id="view-bank" class="view">
-    <div class="panel">
-      <h2>銀行明細（CSV・PDF）</h2>
-      <p class="hint">銀行のWebサイトの入出金明細からダウンロードしたCSV（三井住友銀行など）またはPDF（PayPay銀行の「取引明細照会」など）を選んでください。見出しに日付・出金・入金・残高がある形式に対応しています。帳簿と照らし合わせて「登録済み」「口座間・電子マネーとの資金移動」「カードの引き落とし」「払い戻し」「帳簿に無い入出金（登録漏れ）」に分けます。同じCSVや期間が重なるCSVを何度取り込んでも二重登録になりません。</p>
-      <div class="toolbar">
-        <label>口座 <select id="bank-acct"></select></label>
-        <label class="btn">CSV・PDFを選ぶ<input type="file" id="bank-file" accept=".csv,text/csv,.pdf,application/pdf" hidden></label>
-        <label class="inline"><input type="checkbox" id="bank-bal" checked> 明細の残高も「口座・照合」に記録する</label>
-      </div>
-    </div>
-    <div id="bank-preview"></div>
-  </section>
-
-  <section id="view-transit" class="view">
-    <div class="toolbar">
-      <label>月 <input type="month" id="transit-month"></label>
-      <label class="inline"><input type="checkbox" id="transit-only-reimb"> 精算対象のみ</label>
-      <button id="transit-export">精算用CSVを書き出す</button>
-    </div>
-    <div class="cards" id="transit-summary"></div>
-    <div class="tablewrap"><table id="transit-table"></table></div>
   </section>
 
   <!-- 口座・照合 -->
