@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <!-- 読み込み・通信できる相手を限定（万一おかしなコードが紛れ込んでも外部にデータを送れないように） -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://accounts.google.com/gsi/client; worker-src 'self' blob:; connect-src 'self' https://www.googleapis.com https://accounts.google.com/gsi/ https://cdnjs.cloudflare.com http://localhost:* http://127.0.0.1:*; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://accounts.google.com/gsi/client; worker-src 'self' blob:; connect-src 'self' https://www.googleapis.com https://sheets.googleapis.com https://accounts.google.com/gsi/ https://cdnjs.cloudflare.com http://localhost:* http://127.0.0.1:*; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#2563eb">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -143,15 +143,17 @@
       <p class="hint">えきねっとの「申込完了」「変更完了」「払戻完了」のメールを、Googleの自動実行（Apps Script）で「えきねっと購入履歴」というスプレッドシートにまとめ、アプリを開いたとき・同期のたびに自動で帳簿に登録します。購入は「えきねっと（JR東日本）」の交通費（日付は購入日、乗車日・区間・列車はメモと区間に入ります）、変更は同じ予約の内容と金額を更新、払戻は「払い戻し」の収入です。支払いはメールのカードの下4桁（「口座・照合」の見分け方）で口座を決めます。</p>
       <details class="small"><summary>最初の設定（1回だけ）</summary>
         <ol>
-          <li>えきねっとのメールが届くGoogleアカウントで <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a> を開き「新しいプロジェクト」</li>
-          <li>下の「スクリプトをコピー」を押し、最初からある文字をすべて消して貼り付け、保存</li>
-          <li>上の関数の選択で「setup」を選んで「実行」し、許可の画面で許可（1時間ごとに自動で動くようになります）</li>
-          <li>マイ会計簿で使っているGoogleアカウントが別なら、Googleドライブにできた「えきねっと購入履歴」をそのアカウントに閲覧者として共有</li>
+          <li>メインのアカウントで、書き込み先のスプレッドシート（下の欄の名前の表）を開き、「共有」で、えきねっとのメールが届くアドレスを「編集者」に追加</li>
+          <li>えきねっとのメールが届くGoogleアカウントで <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a> を開き「新しいプロジェクト」（作成済みならそれを開く）</li>
+          <li>下の「スクリプトをコピー」を押し、最初からある文字をすべて消して貼り付け、<code>EKINET_SPREADSHEET_ID = ''</code> の '' の中に、書き込み先の表のURLの「/d/」と「/edit」の間の文字を貼り付けて保存</li>
+          <li>関数の選択で「setup」を選んで「実行」し、許可の画面で許可（表の最後に「えきねっと」タブができ、1時間ごとに自動で動きます）</li>
+          <li>アプリの同期で使っているGoogle Cloudのプロジェクトで <a href="https://console.cloud.google.com/apis/library/sheets.googleapis.com" target="_blank" rel="noopener">Google Sheets API</a> を「有効にする」（タブを指定して読むのに必要）</li>
           <li>ここで「今すぐ取り込む」を1回押す（以後はアプリを開くたびに自動）</li>
         </ol>
       </details>
       <div class="toolbar">
-        <label>スプレッドシート <input id="eki-sheet" style="width:16em" placeholder="えきねっと購入履歴"></label>
+        <label>スプレッドシート <input id="eki-sheet" style="width:22em" placeholder="SF(電子マネー)利用履歴_鉄道・バス一覧"></label>
+        <label>タブ <input id="eki-tab" style="width:7em" placeholder="えきねっと"></label>
         <button id="eki-run">今すぐ取り込む</button>
         <button id="eki-copy" class="secondary">スクリプトをコピー</button>
       </div>

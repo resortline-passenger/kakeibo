@@ -11,8 +11,13 @@
  *  3. 上の関数の選択で「setup」を選んで「実行」→ 許可の画面で許可する
  *     （Gmailを読む・スプレッドシートを作る許可。読むのはえきねっとのメールだけです）
  *  4. これで1時間ごとに自動で実行されます。止めたいときは左の「トリガー」から削除
- *  5. マイ会計簿を別のGoogleアカウントで使っている場合は、できた「えきねっと購入履歴」を
- *     そのアカウントに「閲覧者」として共有してください
+ *
+ * 書き込み先
+ *  - EKINET_SPREADSHEET_ID を空のままにすると、このアカウントのドライブに「えきねっと購入履歴」を新しく作ります
+ *  - 別のアカウント（マイ会計簿で使っているメインのアカウント）の既存のスプレッドシートに書きたいときは、
+ *    a) その表をメインのアカウントで開き、「共有」でこのアカウント（えきねっとのメールが届くアドレス）を「編集者」に追加
+ *    b) その表のURLの「/d/」と「/edit」の間の文字を EKINET_SPREADSHEET_ID に貼り付けて保存し、もう一度 setup を実行
+ *    → 表の最後に「えきねっと」タブを作って書き込みます（ほかのタブは変更しません）
  *
  * メールの本文・カード番号の全桁などは保存しません（カードは下4桁とブランドだけ）。
  */
@@ -20,6 +25,9 @@
 // ここより後に受信したメールだけを読みます（最初の取り込み範囲）
 const EKINET_AFTER = '2026/11/01';
 const EKINET_SHEET = 'えきねっと購入履歴';
+// 書き込み先のスプレッドシートのID（空なら上の名前で新しく作る）と、書き込むタブの名前
+const EKINET_SPREADSHEET_ID = '';
+const EKINET_TAB = 'えきねっと';
 const EKINET_QUERY = 'from:reservation@eki-net.com (subject:申込完了 OR subject:変更完了 OR subject:払戻完了)';
 const EKINET_HEAD = ['受信日時', '種別', '予約番号', '乗車日', '出発駅', '出発時刻', '到着駅', '到着時刻', '列車', '設備', '割引', '金額', '払戻手数料', '支払方法', 'ブランド', 'カード下4桁', 'メールID'];
 
@@ -30,15 +38,22 @@ function setup() {
 }
 
 function sheet_() {
-  const props = PropertiesService.getScriptProperties();
-  let ss = null;
-  const id = props.getProperty('sheetId');
-  if (id) { try { ss = SpreadsheetApp.openById(id); } catch (e) { ss = null; } }
-  if (!ss) {
-    ss = SpreadsheetApp.create(EKINET_SHEET);
-    props.setProperty('sheetId', ss.getId());
+  let sh;
+  if (EKINET_SPREADSHEET_ID) {
+    // 指定した表の「えきねっと」タブ（無ければ最後に作る）
+    const ss = SpreadsheetApp.openById(EKINET_SPREADSHEET_ID.trim());
+    sh = ss.getSheetByName(EKINET_TAB) || ss.insertSheet(EKINET_TAB, ss.getSheets().length);
+  } else {
+    const props = PropertiesService.getScriptProperties();
+    let ss = null;
+    const id = props.getProperty('sheetId');
+    if (id) { try { ss = SpreadsheetApp.openById(id); } catch (e) { ss = null; } }
+    if (!ss) {
+      ss = SpreadsheetApp.create(EKINET_SHEET);
+      props.setProperty('sheetId', ss.getId());
+    }
+    sh = ss.getSheets()[0];
   }
-  const sh = ss.getSheets()[0];
   if (sh.getLastRow() === 0) {
     sh.getRange(1, 1, 1000, EKINET_HEAD.length).setNumberFormat('@'); // 日付や番号が勝手に変換されないよう文字として保存
     sh.appendRow(EKINET_HEAD);

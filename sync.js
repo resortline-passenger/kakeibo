@@ -261,11 +261,25 @@ const Drive = (() => {
     });
     return (await (await req(`${API}?${q}`)).json()).files || [];
   }
+  // スプレッドシートの指定したタブの中身（Google Sheets API。読むだけ）
+  async function sheetValues(id, tab) {
+    const token = tokenValid();
+    if (!token) throw Object.assign(new Error('Googleへの再ログインが必要です'), { auth: true });
+    const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}/values/${encodeURIComponent(`'${tab.replace(/'/g, "''")}'`)}?valueRenderOption=FORMATTED_VALUE`, { headers: { Authorization: 'Bearer ' + token } });
+    if (res.status === 401) { localStorage.removeItem(TOKEN_KEY); throw Object.assign(new Error('Googleへの再ログインが必要です'), { auth: true }); }
+    if (!res.ok) {
+      const t = await res.text().catch(() => '');
+      if (/SERVICE_DISABLED|has not been used|is disabled/i.test(t)) throw Object.assign(new Error('Google Sheets APIが有効になっていません。アプリの同期で使っているGoogle Cloudのプロジェクトで「Google Sheets API」を有効にしてください（有効にしてから数分かかることがあります）'), { sheetsApi: true });
+      if (res.status === 400 && /parse range|Unable to parse/i.test(t)) throw new Error(`「${tab}」というタブが見つかりません。スクリプトの setup を実行したか、タブの名前を確かめてください`);
+      throw new Error(`スプレッドシートを読めませんでした（${res.status}）`);
+    }
+    return (await res.json()).values || [];
+  }
   // スプレッドシート（最初のシート）をCSVの文字で受け取る
   const sheetCsv = async id => (await req(`${API}/${id}/export?mimeType=text/csv`)).text();
   const update = (id, blob) => req(`${UP}/${id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': blob.type }, body: blob });
   const remove = id => req(`${API}/${id}`, { method: 'DELETE' });
-  return { init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, canShare, canRead, findSheets, sheetCsv, list, download, create, update, remove, guestFolder, shareFile, sharedExists, removeAllShared };
+  return { init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, canShare, canRead, findSheets, sheetCsv, sheetValues, list, download, create, update, remove, guestFolder, shareFile, sharedExists, removeAllShared };
 })();
 
 // ---------- 同期の実行 ----------

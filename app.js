@@ -1990,7 +1990,12 @@ $('#suica-sheet-read').addEventListener('click', () => {
 });
 // ---------- えきねっと（メールをまとめたスプレッドシートから自動で取り込み）----------
 const EKI_KEY = 'kakeibo-ekinet', EKI_SHEET_DEFAULT = 'えきねっと購入履歴', EKI_PAYEE = 'えきねっと（JR東日本）';
-const ekiCfg = () => { try { return { sheet: EKI_SHEET_DEFAULT, auto: false, ...(JSON.parse(localStorage.getItem(EKI_KEY)) || {}) }; } catch { return { sheet: EKI_SHEET_DEFAULT, auto: false }; } };
+// 書き込み先：メインのアカウントの既存の表（Suicaの一覧）の「えきねっと」タブ。タブが空なら1枚目のシートを読む
+const ekiCfg = () => {
+  let c = {}; try { c = JSON.parse(localStorage.getItem(EKI_KEY)) || {}; } catch { }
+  if (c.tab === undefined) { c.tab = 'えきねっと'; if (!c.sheet || c.sheet === EKI_SHEET_DEFAULT) c.sheet = SUICA_SHEET_DEFAULT; }
+  return { sheet: SUICA_SHEET_DEFAULT, auto: false, ...c };
+};
 const ekiSetCfg = c => localStorage.setItem(EKI_KEY, JSON.stringify({ ...ekiCfg(), ...c }));
 const ekiMemo = r => [r.ride ? `乗車 ${+r.ride.slice(5, 7)}/${+r.ride.slice(8, 10)}` : '', r.from || r.to ? `${r.from}${r.dep ? ' ' + r.dep : ''}→${r.to}${r.arr ? ' ' + r.arr : ''}` : '',
   r.train, [r.seat, r.disc].filter(Boolean).join('・'), r.rsv ? `予約番号${r.rsv}` : ''].filter(Boolean).join(' ');
@@ -2060,9 +2065,9 @@ async function ekinetRun({ interactive = false } = {}) {
     status('えきねっと購入履歴を確認しています…');
     const files = await Drive.findSheets(c.sheet);
     const f = files.find(x => x.name === c.sheet) || files[0];
-    if (!f) { status(`「${esc(c.sheet)}」が見つかりません。最初の設定を済ませ、別のアカウントで作った場合は共有されているか確認してください。`); return; }
-    const rows = Parsers.parseEkinetSheet(await Drive.sheetCsv(f.id));
-    if (!rows) { status(`「${esc(f.name)}」の形が違います（1枚目のシートに「予約番号」「メールID」の見出しが必要です）。`); return; }
+    if (!f) { status(`「${esc(c.sheet)}」というスプレッドシートが見つかりません。名前を確かめてください。`); return; }
+    const rows = Parsers.parseEkinetSheet(c.tab ? await Drive.sheetValues(f.id, c.tab) : await Drive.sheetCsv(f.id));
+    if (!rows) { status(`「${esc(f.name)}」の${c.tab ? `「${esc(c.tab)}」タブ` : '1枚目のシート'}の形が違います（「予約番号」「メールID」の見出しが必要です）。スクリプトの setup を実行したか確かめてください。`); return; }
     const b = ekinetBuild(rows);
     for (const t of b.saves) await saveTx(t);
     ekiSetCfg({ auto: true, last: Date.now() });
@@ -2077,7 +2082,7 @@ async function ekinetRun({ interactive = false } = {}) {
 }
 $('#eki-run').addEventListener('click', () => {
   if (!driveClient) return toast('先に「設定」でGoogleドライブ同期を設定してください');
-  ekiSetCfg({ sheet: $('#eki-sheet').value.trim() || EKI_SHEET_DEFAULT });
+  ekiSetCfg({ sheet: $('#eki-sheet').value.trim() || SUICA_SHEET_DEFAULT, tab: $('#eki-tab').value.trim() });
   Drive.setClient(driveClient);
   if (!Drive.canRead() || !Drive.tokenValid()) {
     if (Drive.usesRedirect()) toast('Googleの許可画面に移動します。戻ったら、もう一度「今すぐ取り込む」を押してください');
@@ -2094,7 +2099,7 @@ $('#eki-copy').addEventListener('click', async () => {
   } catch (err) { toast('コピーできませんでした：' + err.message); }
 });
 function suicaInit() {
-  if (!$('#eki-sheet').value) $('#eki-sheet').value = ekiCfg().sheet;
+  if (!$('#eki-sheet').value) { const c = ekiCfg(); $('#eki-sheet').value = c.sheet; $('#eki-tab').value = c.tab; }
   if (!$('#suica-year').value) $('#suica-year').value = new Date().getFullYear();
   if (!$('#suica-sheet').value) $('#suica-sheet').value = localStorage.getItem(SUICA_SHEET_KEY) || SUICA_SHEET_DEFAULT;
   Sync.cfg().then(c => { driveClient = c?.clientId || null; if (driveClient) { Drive.setClient(driveClient); Drive.preload(); } });

@@ -173,9 +173,9 @@ const Parsers = (() => {
   }
 
   // ===== えきねっとのメールをまとめた表（tools/ekinet-to-sheet.gs が作るスプレッドシート）=====
+  // text：CSVの文字、またはスプレッドシートの値（行の配列）
   function parseEkinetSheet(text) {
-    const t = String(text || '').replace(/^\uFEFF/, '');
-    const table = csv(t);
+    const table = Array.isArray(text) ? text.map(r => r.map(c => String(c ?? ''))) : csv(String(text || '').replace(/^\uFEFF/, ''));
     const hi = table.findIndex(r => r.includes('予約番号') && r.includes('メールID'));
     if (hi < 0) return null;
     const H = table[hi].map(c => c.trim());
