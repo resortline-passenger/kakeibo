@@ -269,17 +269,17 @@ const AI = (() => {
     })).filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.amount > 0);
   }
   // 縦に長いスクショは重なりを持たせて分割して読み、重なった行は1つにまとめる
-  async function readStatement(blob) {
+  async function readStatement(blob, { tile = 1.9, overlap = 0.2, maxPx = 1600 } = {}) {
     const img = await createImageBitmap(blob);
-    const W = img.width, H = img.height, tileH = Math.round(W * 1.9), step = Math.round(tileH * 0.8);
+    const W = img.width, H = img.height, tileH = Math.round(W * tile), step = Math.round(tileH * (1 - overlap));
     const rows = [], seen = new Set();
     for (let y = 0; ; y += step) {
       const h = Math.min(tileH, H - y);
-      const k = Math.min(1, 1600 / Math.max(W, h));
+      const k = Math.min(1, maxPx / Math.max(W, h));
       const c = document.createElement('canvas'); c.width = Math.round(W * k); c.height = Math.round(h * k);
       c.getContext('2d').drawImage(img, 0, y, W, h, 0, 0, c.width, c.height);
       for (const r of await readTile(c)) {
-        const key = [r.date, r.time, r.direction, r.amount, r.balance ?? r.description].join('|');
+        const key = r.balance != null ? [r.date, r.amount, r.balance].join('|') : [r.date, r.time, r.amount, r.description].join('|');
         if (!seen.has(key)) { seen.add(key); rows.push(r); }
       }
       if (y + h >= H) break;

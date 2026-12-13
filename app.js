@@ -1396,20 +1396,39 @@ renderers.paypay = () => {
 const CARD_CO = /ジ[エェ]シビ|JCB|三井住友カ|ミツイスミトモカ|楽天カ|ラクテンカ|セゾン|イオンカ|ビ[ユュ]カ|エポス|オリコ|アプラス|ニコス|NICOS|アメ[ッツ]クス|AMEX|ダイナス/i;
 const isCardCo = s => CARD_CO.test(s.replace(/[\s\-ー−ｰ‐]/g, ''));
 const nk = s => Parsers.nfkc(s || '').replace(/\s+/g, ' ');
-// 残高のつながりで入金・出金を確かめる（新しい順でも古い順でも可）。合わない行は要確認
+// 残高のつながりで1行ずつ確かめる。新しい行の残高 − 1つ古い行の残高 ＝ ±金額 になっていれば、その行は正しく読めている
+//  ok:    前後の残高と一致（入金・出金も残高の増減で確定）
+//  fixed: 金額だけ1文字読み違えていたので残高の差から直した
+//  flag:  合わない（読み間違い・画面の端で切れた行・明細の抜け）→ 最初はチェックを外す
+const stmtKey = r => r.balance != null ? [r.date, r.amount, r.balance].join('|') : [r.date, r.time, r.amount, nk(r.description)].join('|');
+const oneOff = (a, b) => { a = String(a); b = String(b); if (a.length !== b.length) return false; let n = 0; for (let i = 0; i < a.length; i++) n += a[i] !== b[i]; return n === 1; };
 function stmtCheck(rows) {
-  const out = rows.map(r => ({ ...r, flag: '' }));
-  if (out.length < 2) return out;
+  const out = rows.map(r => ({ ...r, flag: '', ok: false, fixed: '' }));
+  const n = out.length;
+  if (!n) return out;
   const newestFirst = out[0].date >= out.at(-1).date;
   const seq = newestFirst ? out : [...out].reverse(); // 新しい順に並べて確かめる
-  for (let i = 0; i < seq.length - 1; i++) {
+  const has = i => seq[i]?.balance != null;
+  const d = i => seq[i].balance - seq[i + 1].balance; // i行目による残高の増減
+  const link = i => i >= 0 && i < n - 1 && has(i) && has(i + 1) && Math.abs(d(i)) === seq[i].amount;
+  const good = [];
+  for (let i = 0; i < n - 1; i++) good[i] = link(i);
+  for (let i = 0; i < n - 1; i++) {
     const a = seq[i], b = seq[i + 1];
-    if (a.balance == null || b.balance == null) continue;
-    const d = a.balance - b.balance;
-    if (Math.abs(d) === a.amount) a.direction = d > 0 ? 'in' : 'out'; // 残高の増減で入出金を確定
-    else if (i + 1 === seq.length - 1) b.flag = '残高のつながりが合いません。画面の端で切れた行を読み違えた可能性があります';
-    else a.flag = `この行の前後で残高が合いません（${yen(Math.abs(d - (a.direction === 'in' ? a.amount : -a.amount)))}分）。明細の抜けや読み間違いがないか確認してください`;
+    if (!has(i) || !has(i + 1)) continue;
+    if (good[i]) { a.direction = d(i) > 0 ? 'in' : 'out'; a.ok = true; continue; }
+    const topOk = i === 0 || good[i - 1], botOk = good[i + 1];
+    const diff = Math.abs(d(i));
+    if (topOk && botOk && diff > 0 && oneOff(diff, a.amount)) { // 金額の数字1つの読み違い
+      a.fixed = `金額を ${yen(a.amount)} と読みましたが、残高の差から ${yen(diff)} に直しました`;
+      a.amount = diff; a.direction = d(i) > 0 ? 'in' : 'out'; a.ok = true; good[i] = true; continue;
+    }
+    if (i + 1 === n - 1 && !botOk) { b.flag = '前の行と残高が合いません。画面の端で切れた行を読み違えた可能性があります'; continue; }
+    if (topOk && botOk) { a.flag = `残高の差（${yen(diff)}）と金額が合いません。この間に明細の抜けがあるか、金額の読み間違いです`; continue; }
+    if (!topOk) a.flag = '前後の残高と合いません。金額・残高・入出金の読み間違いの可能性があります';
+    else b.flag = '前後の残高と合いません。金額・残高・入出金の読み間違いの可能性があります';
   }
+  // いちばん古い行は確かめる相手がないので、1つ新しい行とつながっていれば残高だけ確認済み
   return out;
 }
 const dayDiff = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
@@ -1481,7 +1500,7 @@ function bankBuild(acctId, rawRows) {
       res.note = refund ? '↩ 同じ内容・金額の支払いの返金' : '⚠ 帳簿に無い入金';
       res.warn = !refund;
     }
-    if (r.flag) { res.note = `⚠ ${r.flag}　/　${res.note}`; res.uncheck = true; } // 読み違いの疑いがある行は最初はチェックしない
+    if (r.flag) { res.note = `⚠ ${r.flag}　/　${res.note}`; res.uncheck = res.warn = true; } // 読み違いの疑いがある行は最初はチェックしない
     return res;
   });
 }
@@ -1503,25 +1522,44 @@ const Bank = {
       + (waiting ? (can ? `<div class="toolbar"><button id="bank-start" ${AIBox.running ? 'disabled' : ''}>${AIBox.running ? 'AI解析中…' : `AI解析スタート（${waiting}枚）`}</button></div>`
         : '<p class="hint">スクショはGoogleドライブ経由で自宅PCに届きます。自宅PCでこの画面を開き「AI解析スタート」を押してください。</p>') : '');
   },
+  // 口座の読み取り済みスクショの行をまとめる（重なった行は1つに。画面の並び順は保つ）
+  async rowsOf(acctId) {
+    const items = (await this.items()).filter(p => p.acctId === acctId && p.status === 'done').sort((a, b) => a.addedAt - b.addedAt);
+    const seen = new Set(), raw = [];
+    for (const p of items) for (const r of (p.edited || p.result?.rows || [])) {
+      const k = stmtKey(r);
+      if (!seen.has(k)) { seen.add(k); raw.push(r); }
+    }
+    return { items, raw };
+  },
   async open(acctId) {
     this.acct = acctId;
-    const items = (await this.items()).filter(p => p.acctId === acctId && p.status === 'done').sort((a, b) => a.addedAt - b.addedAt);
-    // 複数のスクショで重なった行は1つにまとめる（画面の並び順は保つ）
-    const seen = new Set(), raw = [];
-    for (const p of items) for (const r of p.result?.rows || []) {
-      const key = [r.date, r.time, r.direction, r.amount, r.balance ?? nk(r.description)].join('|');
-      if (!seen.has(key)) { seen.add(key); raw.push(r); }
-    }
-    const rows = bankBuild(acctId, raw);
+    const { items, raw } = await this.rowsOf(acctId);
     const box = $('#bank-preview');
-    box.innerHTML = `<div class="panel"><h2>${esc(acctName(acctId))}の明細と帳簿の照合</h2><p class="hint">灰色＝帳簿に登録済み。🔁＝口座間の資金移動、💳＝カードの引き落とし、⚠＝帳簿に無い入出金（登録漏れの可能性）。チェックした行を登録・修正します。</p><div class="tbl"></div></div>`;
-    importTable($('.tbl', box), rows, [
-      { label: '日時', render: x => `${x.r.date}${x.r.time ? `<br><span class="muted">${x.r.time}</span>` : ''}` },
-      { label: '明細の内容', render: x => esc(x.tx.payee === CARD_PAY || x.tx.payee === 'PayPayチャージ' || x.tx.payee === 'PayPay出金' ? nk(x.r.description) : x.tx.payee) + (x.note ? `<div class="small ${x.dup ? 'muted' : x.warn ? 'ng' : 'ok'}">${esc(x.note)}</div>` : '') },
+    const urls = [];
+    for (const p of items) { try { urls.push(URL.createObjectURL(await AIBox.blobOf(p))); } catch {} }
+    this.urls?.forEach(u => URL.revokeObjectURL(u)); this.urls = urls;
+    const chk = stmtCheck(raw);
+    const nOk = chk.filter(r => r.ok).length, nFix = chk.filter(r => r.fixed).length, nFlag = chk.filter(r => r.flag).length;
+    box.innerHTML = `<div class="panel"><h2>${esc(acctName(acctId))}の明細と帳簿の照合</h2>
+      <p class="${nFlag ? 'alert warn' : 'alert okbox'}">読み取り ${raw.length}行：残高のつながりで確認できた行 <b>${nOk}</b>${nFix ? `（うち金額を直した行 ${nFix}）` : ''}${nFlag ? `、<b>合わない行 ${nFlag}</b>（最初はチェックを外しています。スクショと見比べて「読み取り結果を直す」で直してください）` : ''}。${raw.length - nOk - nFlag ? `残り${raw.length - nOk - nFlag}行は確かめる相手がない（一番古い行・残高の表示がない）ので、スクショと見比べてください。` : ''}</p>
+      <div class="stmt-wrap">
+        <div class="stmt-shots">${urls.map(u => `<img src="${u}" alt="明細のスクショ">`).join('') || '<p class="muted">スクショがありません</p>'}</div>
+        <div class="stmt-main">
+          <div class="toolbar"><button class="secondary small" id="stmt-edit">読み取り結果を直す</button></div>
+          <div id="stmt-editor" hidden></div>
+          <p class="hint">灰色＝帳簿に登録済み。🔁＝口座間の資金移動、💳＝カードの引き落とし、⚠＝帳簿に無い入出金（登録漏れの可能性）。チェックした行を登録・修正します。</p>
+          <div class="tbl"></div>
+        </div>
+      </div></div>`;
+    const mark = r => r.fixed ? `<span class="ts ts-edited" title="${esc(r.fixed)}">✎ 残高で補正</span>` : r.ok ? '<span class="ts ts-ok">✓ 残高で確認</span>' : r.flag ? '<span class="ts ts-tamper">⚠ 合わない</span>' : '<span class="ts ts-none">未確認</span>';
+    importTable($('.tbl', box), bankBuild(acctId, raw), [
+      { label: '日時', render: x => `${x.r.date}${x.r.time ? `<br><span class="muted">${x.r.time}</span>` : ''}<br>${mark(x.r)}` },
+      { label: '明細の内容', render: x => esc(x.tx.payee === CARD_PAY || x.tx.payee === 'PayPayチャージ' || x.tx.payee === 'PayPay出金' ? nk(x.r.description) : x.tx.payee) + (x.r.fixed ? `<div class="small muted">${esc(x.r.fixed)}</div>` : '') + (x.note ? `<div class="small ${x.dup ? 'muted' : x.warn ? 'ng' : 'ok'}">${esc(x.note)}</div>` : '') },
       { label: '入出金', num: true, render: x => x.r.direction === 'in' ? `<span class="inc">+${yen(x.r.amount)}</span>` : `<span class="exp">-${yen(x.r.amount)}</span>` },
       { label: '残高', num: true, render: x => x.r.balance != null ? yen(x.r.balance) : '—' },
     ], async () => {
-      // 明細の残高を、その日の終わりの残高として記録（照合用）
+      // 明細の残高を、その日の終わりの残高として記録（照合用）。残高で確認できた行だけ使う
       let rec = 0;
       if ($('#bank-bal').checked) {
         const fin = new Map(); const ok = stmtCheck(raw).filter(r => r.balance != null && !r.flag);
@@ -1535,10 +1573,44 @@ const Bank = {
         if (rec) await DB.setMeta('recons', S.recons);
       }
       for (const p of items) { await addTombstone('pend', p.id); await DB.del('pending', p.id); await AIBox.dropFileIfUnused(p.fileId, p.id); }
+      this.urls?.forEach(u => URL.revokeObjectURL(u)); this.urls = [];
       box.innerHTML = `<div class="alert okbox">取り込みが終わりました。${rec ? `明細の残高 ${rec}日分を「口座・照合」に記録しました。差額が0円なら漏れはありません。<button class="link" data-goto="accounts">残高の記録を見る</button>` : ''}</div>`;
       this.render();
     });
-    box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    $('#stmt-edit', box).onclick = () => this.editor(acctId, items, raw);
+  },
+  // 読み取り結果をスクショと見比べて手で直す（直した内容は同期され、照合し直す）
+  editor(acctId, items, raw) {
+    const ed = $('#stmt-editor'); ed.hidden = false; $('#stmt-edit').disabled = true;
+    const chk = stmtCheck(raw);
+    const row = (r, i) => `<tr data-i="${i}" class="${chk[i]?.flag ? 'warn' : ''}">
+      <td><input type="date" class="e-date" value="${esc(r.date)}"></td>
+      <td><input type="time" class="e-time" value="${esc(r.time || '')}"></td>
+      <td><input class="e-desc" value="${esc(r.description)}"></td>
+      <td><select class="e-dir"><option value="in" ${r.direction === 'in' ? 'selected' : ''}>入金 +</option><option value="out" ${r.direction === 'out' ? 'selected' : ''}>出金 −</option></select></td>
+      <td><input type="number" class="e-amt" min="1" value="${r.amount}"></td>
+      <td><input type="number" class="e-bal" min="0" value="${r.balance ?? ''}" placeholder="なし"></td>
+      <td><button type="button" class="small secondary e-del" title="この行を消す（画面の端で切れた行など）">✕</button></td></tr>`;
+    ed.innerHTML = `<div class="tablewrap"><table class="stmt-edit"><tr><th>日付</th><th>時刻</th><th>内容</th><th>入出金</th><th>金額</th><th>残高</th><th></th></tr>${raw.map(row).join('')}</table></div>
+      <div class="toolbar"><button type="button" class="small secondary" id="e-add">＋ 読み落とした行を追加</button>
+      <button type="button" id="e-save">直した内容で照合し直す</button><button type="button" class="secondary" id="e-cancel">やめる</button></div>`;
+    const tbl = $('table', ed);
+    tbl.addEventListener('click', e => { if (e.target.classList.contains('e-del')) e.target.closest('tr').remove(); });
+    $('#e-add', ed).onclick = () => tbl.insertAdjacentHTML('beforeend', row({ date: raw.at(-1)?.date || today(), time: '', description: '', direction: 'out', amount: '', balance: null }, -1));
+    $('#e-cancel', ed).onclick = () => this.open(acctId);
+    $('#e-save', ed).onclick = async () => {
+      const rows = $$('tr[data-i]', tbl).map(tr => {
+        const v = c => $(c, tr).value.trim();
+        const bal = v('.e-bal');
+        return { date: v('.e-date'), time: v('.e-time').slice(0, 5), description: v('.e-desc'), direction: v('.e-dir'), amount: Math.abs(Math.round(Number(v('.e-amt')) || 0)), balance: bal === '' ? null : Math.round(Number(bal)) };
+      }).filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.amount > 0);
+      // 直した結果は先頭のスクショに保存し、ほかのスクショの分はまとめ済みにする
+      const now = Date.now();
+      for (const [k, p] of items.entries()) { p.edited = k === 0 ? rows : []; p.updatedAt = now; await DB.put('pending', p); }
+
+      toast('読み取り結果を直しました');
+      this.open(acctId);
+    };
   },
 };
 renderers.bank = () => Bank.render();
