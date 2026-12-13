@@ -599,6 +599,9 @@ function refreshPayeeList() {
 // 支出・収入は残高調整を除く。PayPay履歴・銀行明細にレシートをまとめた取引は「レシート」の枠に数える
 const withReceipt = t => !!t.fileId && t.kind === 'expense' && (t.source === 'paypay' || t.source === 'bank');
 const srcOf = t => withReceipt(t) ? 'receipt' : (t.source || 'manual');
+// 入力元の絞り込み：「レシート＋PDF」は両方
+const SRC_GROUP = { 'receipt+pdf': ['receipt', 'pdf'] };
+const srcIs = (t, k) => (SRC_GROUP[k] || [k]).includes(srcOf(t));
 function srcTable(txs, { link = false } = {}) {
   const keys = [...Object.keys(SOURCE), ...new Set(txs.map(srcOf).filter(k => !(k in SOURCE)))];
   const rows = keys.map(k => {
@@ -611,9 +614,14 @@ function srcTable(txs, { link = false } = {}) {
   if (!rows.length) return '<p class="muted">取引はありません。</p>';
   const tot = rows.reduce((a, r) => ({ n: a.n + r.n, exp: a.exp + r.exp, inc: a.inc + r.inc, tr: a.tr + r.tr }), { n: 0, exp: 0, inc: 0, tr: 0 });
   const v = (x, c) => x ? `<span class="${c}">${yen(x)}</span>` : '<span class="muted">—</span>';
+  // レシート＋PDFの小計（合計には二重に数えない）
+  const rp = rows.filter(r => r.k === 'receipt' || r.k === 'pdf');
+  const rpAt = rows.indexOf(rp.at(-1));
+  const rpRow = rp.length ? (() => { const t = rp.reduce((a, r) => ({ n: a.n + r.n, exp: a.exp + r.exp, inc: a.inc + r.inc, tr: a.tr + r.tr }), { n: 0, exp: 0, inc: 0, tr: 0 });
+    return `<tr class="srcsub${link ? ' srcrow' : ''}"${link ? ' data-src="receipt+pdf" title="レシートとPDFの取引を一覧で見る"' : ''}><td>レシート＋PDF<div class="small muted">小計（上の2行の合計）</div></td><td class="num">${t.n}</td><td class="num">${v(t.exp, 'exp')}</td><td class="num">${v(t.inc, 'inc')}</td><td class="num">${v(t.tr, 'muted')}</td></tr>`; })() : '';
   return `<table class="srctable"><tr><th>入力元</th><th class="num">件数</th><th class="num">支出</th><th class="num">収入</th><th class="num">振替</th></tr>`
-    + rows.map(r => `<tr${link ? ` class="srcrow" data-src="${esc(r.k)}" title="${esc(SOURCE[r.k] || r.k)}の取引を一覧で見る"` : ''}><td>${esc(r.k === 'adjust' ? '照合（残高調整）' : SOURCE[r.k] || r.k)}${r.sub ? `<div class="small muted">${r.sub}</div>` : ''}</td>
-      <td class="num">${r.n}</td>${r.k === 'adjust' ? `<td class="num muted" colspan="2">${r.adj > 0 ? '+' : ''}${yen(r.adj)}（収支に含めない）</td>` : `<td class="num">${v(r.exp, 'exp')}</td><td class="num">${v(r.inc, 'inc')}</td>`}<td class="num">${v(r.tr, 'muted')}</td></tr>`).join('')
+    + rows.map((r, i) => `<tr${link ? ` class="srcrow" data-src="${esc(r.k)}" title="${esc(SOURCE[r.k] || r.k)}の取引を一覧で見る"` : ''}><td>${esc(r.k === 'adjust' ? '照合（残高調整）' : SOURCE[r.k] || r.k)}${r.sub ? `<div class="small muted">${r.sub}</div>` : ''}</td>
+      <td class="num">${r.n}</td>${r.k === 'adjust' ? `<td class="num muted" colspan="2">${r.adj > 0 ? '+' : ''}${yen(r.adj)}（収支に含めない）</td>` : `<td class="num">${v(r.exp, 'exp')}</td><td class="num">${v(r.inc, 'inc')}</td>`}<td class="num">${v(r.tr, 'muted')}</td></tr>${i === rpAt ? rpRow : ''}`).join('')
     + `<tr class="srctotal"><th>合計</th><th class="num">${tot.n}</th><th class="num">${v(tot.exp, 'exp')}</th><th class="num">${v(tot.inc, 'inc')}</th><th class="num">${v(tot.tr, 'muted')}</th></tr></table>`;
 }
 
@@ -678,7 +686,7 @@ let listRows = [];
 renderers.list = () => {
   const aSel = $('#list-account'), cSel = $('#list-cat'), sSel = $('#list-src');
   const aVal = aSel.value, cVal = cSel.value, sVal = sSel.value;
-  sSel.innerHTML = '<option value="">（すべて）</option>' + Object.entries(SOURCE).map(([k, v]) => `<option value="${k}" ${k === sVal ? 'selected' : ''}>${esc(k === 'adjust' ? '照合（残高調整）' : v)}</option>`).join('');
+  sSel.innerHTML = '<option value="">（すべて）</option>' + [...Object.entries(SOURCE), ['receipt+pdf', 'レシート＋PDF']].map(([k, v]) => `<option value="${k}" ${k === sVal ? 'selected' : ''}>${esc(k === 'adjust' ? '照合（残高調整）' : v)}</option>`).join('');
   sSel.value = sVal;
   aSel.innerHTML = acctOptions(aVal, { blank: true });
   const cats = [...new Set([...S.cats.expense, ...S.cats.income, ADJUST_CAT])];
@@ -689,7 +697,7 @@ renderers.list = () => {
     (!m || t.date.startsWith(m)) &&
     (!aVal || t.accountId === aVal || t.toAccountId === aVal) &&
     (!cVal || (cVal === '__transfer' ? t.kind === 'transfer' : t.category === cVal)) &&
-    (!sVal || srcOf(t) === sVal) &&
+    (!sVal || srcIs(t, sVal)) &&
     (!q || `${t.payee} ${t.memo} ${t.transit?.from ?? ''} ${t.transit?.to ?? ''}`.toLowerCase().includes(q))
   ).sort((a, b) => b.date.localeCompare(a.date) || normTime(b.time).localeCompare(normTime(a.time)) || b.createdAt - a.createdAt);
   const cnt = { ok: 0, edited: 0, tamper: 0, none: 0 }, merged = base.filter(t => t.source === 'paypay' && t.fileId).length;

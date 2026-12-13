@@ -233,3 +233,4 @@ table.stmt-edit .e-amt, table.stmt-edit .e-bal { min-width: 6.5em; text-align: r
 .srctable .srctotal th { border-top: 2px solid #d1d5db; }
 details.srcsum { margin: 4px 0 8px; }
 details.srcsum > summary { cursor: pointer; font-size: 14px; color: #374151; }
+.srctable .srcsub td { background: #f9fafb; font-weight: 600; border-top: 1px dashed #d1d5db; }
