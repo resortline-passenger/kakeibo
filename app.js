@@ -245,14 +245,14 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
   // 決済記録から登録した取引は、種別・日時・金額を変更できない（レシートの読み取り間違いだけは履歴付きで修正可）
   const seal = tx.id && tx.seal, st = seal ? sealState(tx) : '';
   if (seal) {
-    const lockEls = [...f.querySelectorAll(`input[name="${name}"]`), el('date'), el('time'), el('amount')];
+    const lockEls = [el('date'), el('time'), el('amount')];
     const lock = on => lockEls.forEach(x => { x.disabled = on; });
     lock(true);
     const fixable = (seal.by === 'receipt' || seal.by === 'pdf') && st !== 'tamper';
     const orig = { ...seal, date: seal.date || '' };
     const box = document.createElement('div');
     box.className = 'alert sealnote ' + (st === 'tamper' ? 'warn' : 'info');
-    box.innerHTML = `🔒 ${SEAL_BY[seal.by]}の決済記録（${esc(stampLabel(orig))}）から登録した取引のため、種別・日時・金額は変更できません。`
+    box.innerHTML = `🔒 ${SEAL_BY[seal.by]}の決済記録（${esc(stampLabel(orig))}）から登録した取引のため、日時・金額は変更できません（種別・口座・カテゴリは直せます）。`
       + (tx.receiptRead ? `<br><span class="muted small">レシートの読み取り：${esc(tx.receiptRead.store || '')} ${esc(stampLabel(tx.receiptRead))}</span>` : '')
       + (st === 'edited' ? `<br><span class="small">読み取り間違いとして修正済み（元の読み取り：${esc(stampLabel(tx.edits[0].from))}）</span>` : '')
       + (st === 'tamper' ? '<br><b>⚠ 記録した決済時刻・金額と今の内容が一致しません。</b>他の端末での変更やデータの直接書き換えの可能性があります。<button type="button" class="link seal-restore">記録した内容に戻す</button>' : '')
@@ -261,7 +261,6 @@ function txForm(tx, { submitLabel = '登録', onSubmit, onCancel, withFile = fal
     $('.seal-unlock', box)?.addEventListener('click', e => { lock(false); f.dataset.unlocked = '1'; e.target.replaceWith(Object.assign(document.createElement('span'), { className: 'small', textContent: '修正できます（修正履歴が残ります）' })); });
     $('.seal-restore', box)?.addEventListener('click', () => {
       if (seal.h !== sealHash(seal)) return toast('記録自体が書き換えられているため戻せません。取引を削除して取り込み直してください');
-      (f.querySelector(`input[name="${name}"][value="${seal.kind}"]`) || {}).checked = true;
       el('date').value = seal.date; el('time').value = seal.time; el('amount').value = seal.amount.toLocaleString('ja-JP');
       sync(true); toast('記録した内容に戻しました。「保存」で確定します');
     });
@@ -384,7 +383,7 @@ function cyrb53(str) {
 }
 const sealHash = s => cyrb53(JSON.stringify(['kakeibo-seal-v1', s.by, s.ref || '', s.kind, s.date, s.time, s.amount, s.at]));
 const sealVals = t => ({ kind: t.kind, date: t.date, time: normTime(t.time), amount: t.amount });
-const sameVals = (a, b) => a.kind === b.kind && a.date === b.date && a.time === b.time && a.amount === b.amount;
+const sameVals = (a, b) => a.date === b.date && a.time === b.time && a.amount === b.amount; // 種別（支出・振替など）は解釈なので比べない
 function sealTx(t, by = t.source, ref = t.extId) {
   if (!SEAL_BY[by]) return t;
   const s = { by, ref: ref || '', ...sealVals(t), at: Date.now() };
@@ -1204,6 +1203,22 @@ function importTable(container, rows, cols, onImport) {
 const extIds = () => new Set(S.tx.flatMap(t => [t.extId, ...(t.refs || [])]).filter(Boolean));
 
 // ---------- PayPay ----------
+// PayPay残高から自分の銀行口座へ戻すもの（「出金」「口座送金」など）は支出ではなく振替
+const PAYPAY_TO_BANK = /出金|引き出し|払出|口座送金|銀行口座への送金/;
+// 以前の取り込みで「口座送金」を支出（送金）にしていたものを振替に直す（日時・金額の記録はそのまま）
+async function fixPayPayBankSend() {
+  if (await DB.getMeta('fixBankSendV1', false)) return 0;
+  const PP = acct('a_paypay') ? 'a_paypay' : firstOfType('emoney');
+  const list = S.tx.filter(t => t.source === 'paypay' && t.kind === 'expense' && /口座送金|銀行口座への送金/.test(t.memo || ''));
+  for (const t of list) {
+    Object.assign(t, { kind: 'transfer', accountId: t.accountId || PP, toAccountId: firstOfType('bank', 'a_bank'), payee: 'PayPay出金', memo: [t.payee, t.memo].filter(Boolean).join(' / ') });
+    delete t.category;
+    await saveTx(t);
+  }
+  await DB.setMeta('fixBankSendV1', true, 0);
+  if (list.length) toast(`PayPayの「口座送金」${list.length}件を、支出から振替（PayPay残高 → 銀行口座）に直しました`);
+  return list.length;
+}
 let lastPayPay = null;
 function paypayBuild(parsed) {
   const ids = extIds();
@@ -1227,7 +1242,7 @@ function paypayBuild(parsed) {
       else Object.assign(tx, { kind: 'income', accountId: PP, category: S.cats.income.includes('受取') ? '受取' : '未分類' });
     } else {
       tx.amount = p.out;
-      if (/出金|引き出し|払出/.test(c)) Object.assign(tx, { kind: 'transfer', accountId: PP, toAccountId: firstOfType('bank', from), payee: 'PayPay出金' });
+      if (PAYPAY_TO_BANK.test(c)) Object.assign(tx, { kind: 'transfer', accountId: PP, toAccountId: firstOfType('bank', from), payee: 'PayPay出金', memo: [p.partner, c, m].filter(Boolean).join(' / ') });
       else if (/送/.test(c)) Object.assign(tx, { kind: 'expense', accountId: viaAcct, category: S.cats.expense.includes('送金') ? '送金' : '未分類' });
       else Object.assign(tx, { kind: 'expense', accountId: viaAcct, category: guessCategory(p.partner) });
     }
@@ -1667,6 +1682,7 @@ $('#sync-disconnect').addEventListener('click', async () => {
     localStorage.removeItem('kakeibo-ai'); // 旧Claude API設定（APIキー）を削除
     await AIBox.migrate();
     await sealMigrate();
+    await fixPayPayBankSend();
     $('#dash-month').value = thisMonth();
     $('#list-month').value = thisMonth();
     refreshPayeeList();
