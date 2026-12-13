@@ -1876,9 +1876,9 @@ $('#bank-file').addEventListener('change', async e => {
 $('#bank-acct').addEventListener('change', () => Bank.open());
 
 // ---------- Suica ----------
-function suicaRun(text) {
+function suicaRun(text, parsed) {
   const year = +$('#suica-year').value || new Date().getFullYear();
-  const { rows, gaps } = Parsers.parseSuica(text, year);
+  const { rows, gaps, sheet } = parsed || Parsers.parseSuicaSheet(text, year) || Parsers.parseSuica(text, year);
   const box = $('#suica-preview');
   if (!rows.length) { box.innerHTML = '<div class="alert warn">履歴を読み取れませんでした。「月日・種別・利用場所・残高・差額」の表をそのまま貼り付けてください。</div>'; return; }
   const SU = acct('a_suica') ? 'a_suica' : firstOfType('emoney');
@@ -1893,20 +1893,23 @@ function suicaRun(text) {
       : { kind: 'income', accountId: SU, category: '返金', payee: r.desc });
     else if (r.type === 'train' || r.type === 'bus') Object.assign(tx, {
       kind: 'expense', accountId: SU, category: '交通費',
-      payee: r.type === 'bus' ? 'バス' : '鉄道', transit: { from: r.from, to: r.to }, memo: r.type === 'bus' ? r.desc : '',
+      payee: r.type === 'bus' ? 'バス' : '鉄道', transit: { from: r.from, to: r.to }, memo: [r.type === 'bus' ? r.desc : '', r.excluded ? '請求対象外' : ''].filter(Boolean).join(' / '),
     });
     else Object.assign(tx, { kind: 'expense', accountId: SU, category: '未分類', payee: r.type === 'shop' ? 'Suica物販' : r.desc });
     return { tx, dup: ids.has(ext), warn: r.gap, r, type: TYPE[r.type] };
   });
   const last = rows.at(-1);
-  const head = gaps
+  const nBetween = rows.filter(r => r.between).length;
+  const head = sheet
+    ? `<div class="alert">鉄道・バスの一覧なので、チャージや物販は含まれません${nBetween ? `（残高の差から、その間にチャージ・物販などが <b>${nBetween}回</b> あったとわかります。チャージは銀行明細の取り込みで、物販はレシートなどで記録されます）` : ''}。「請求対象外」にチェックのある行は、メモに「請求対象外」と付けて登録します。</div>`
+    : gaps
     ? `<div class="alert warn">残高が連続しない箇所が <b>${gaps}か所</b> あります（オレンジの行の直前）。履歴の抜けがないか確認し、抜けている期間の履歴も追加で貼り付けてください。</div>`
     : '<div class="alert okbox">残高はすべて連続しています（履歴の抜けなし）。</div>';
   box.innerHTML = head + '<div class="tbl"></div>';
   importTable($('.tbl', box), items, [
     { label: '日付', render: x => x.r.date },
     { label: '種別', render: x => x.type },
-    { label: '内容', render: x => x.r.type === 'train' ? `${esc(x.r.from)} → ${esc(x.r.to)}` : esc(x.r.desc) },
+    { label: '内容', render: x => (x.r.type === 'train' ? `${esc(x.r.from)} → ${esc(x.r.to)}` : esc(x.r.desc)) + (x.r.excluded ? ' <span class="badge">請求対象外</span>' : '') },
     { label: '差額', num: true, render: x => `<span class="${x.r.amount > 0 ? 'inc' : 'exp'}">${x.r.amount > 0 ? '+' : ''}${x.r.amount.toLocaleString()}</span>${x.r.inferred ? '<span class="badge">推定</span>' : ''}` },
     { label: '残高', num: true, render: x => yen(x.r.balance) },
   ], () => {
@@ -1956,8 +1959,43 @@ $('#suica-shot').addEventListener('change', async e => {
   suicaRun(text);
   box.insertAdjacentHTML('afterbegin', `<div class="alert">スクショ ${files.length}枚から ${rows.length}行を読み取りました（AI：${esc(AI.cfg().model)}）。読み間違いがないか、スクショと見比べてください。違う所は上の欄を直して「読み取る」を押し直せます。</div>`);
 });
+// Googleドライブのスプレッドシート（鉄道・バスの一覧）を直接読む
+const SUICA_SHEET_KEY = 'kakeibo-suica-sheet', SUICA_SHEET_DEFAULT = 'SF(電子マネー)利用履歴_鉄道・バス一覧';
+let driveClient = null;
+async function suicaSheetRead() {
+  const box = $('#suica-preview'), name = $('#suica-sheet').value.trim() || SUICA_SHEET_DEFAULT;
+  localStorage.setItem(SUICA_SHEET_KEY, name);
+  box.innerHTML = '<div class="alert">Googleドライブでスプレッドシートを探しています…</div>';
+  try {
+    const files = await Drive.findSheets(name);
+    if (!files.length) { box.innerHTML = `<div class="alert warn">「${esc(name)}」という名前のスプレッドシートが見つかりません。名前を確かめてください（名前の一部でも探せます）。</div>`; return; }
+    const f = files.find(x => x.name === name) || files[0];
+    const csvText = await Drive.sheetCsv(f.id);
+    const res = Parsers.parseSuicaSheet(csvText, +$('#suica-year').value || new Date().getFullYear());
+    if (!res?.rows.length) { box.innerHTML = `<div class="alert warn">「${esc(f.name)}」から履歴を読み取れませんでした。1枚目のシートに「乗車日・乗車駅・降車駅・運賃・残額」の見出しがあるか確かめてください。</div>`; return; }
+    $('#suica-text').value = '';
+    suicaRun('', res);
+    box.insertAdjacentHTML('afterbegin', `<div class="alert okbox">Googleドライブの「${esc(f.name)}」（${esc(new Date(f.modifiedTime).toLocaleString('ja-JP'))} 更新）から ${res.rows.length}行を読み取りました。${files.length > 1 ? `同じ名前を含むスプレッドシートが ${files.length}件あったので、${f.name === name ? '名前が完全に一致する' : '更新が一番新しい'}ものを使いました。` : ''}</div>`);
+  } catch (err) {
+    console.error(err);
+    box.innerHTML = `<div class="alert warn">${esc(err.auth ? 'Googleへのログインが切れました。もう一度「ドライブから読み取る」を押してください' : /\(403\)/.test(err.message) ? 'ドライブのファイルを読む許可がありません。もう一度「ドライブから読み取る」を押して、許可の画面でチェックを入れてください' : err.message)}</div>`;
+  }
+}
+$('#suica-sheet-read').addEventListener('click', () => {
+  if (!driveClient) return toast('先に「設定」でGoogleドライブ同期を設定してください（同じGoogleアカウントのドライブを読みます）');
+  Drive.setClient(driveClient);
+  // 読む許可がまだ（または切れた）なら、押した直後にGoogleの許可画面を出す（待ち処理の後だとブラウザに止められる）
+  if (!Drive.canRead() || !Drive.tokenValid()) {
+    if (Drive.usesRedirect()) toast('Googleの許可画面に移動します。戻ったら、もう一度「ドライブから読み取る」を押してください');
+    Drive.signIn(false, 'read').then(suicaSheetRead, err => toast(err.message));
+    return;
+  }
+  suicaSheetRead();
+});
 renderers.suica = () => {
   if (!$('#suica-year').value) $('#suica-year').value = new Date().getFullYear();
+  if (!$('#suica-sheet').value) $('#suica-sheet').value = localStorage.getItem(SUICA_SHEET_KEY) || SUICA_SHEET_DEFAULT;
+  Sync.cfg().then(c => { driveClient = c?.clientId || null; if (driveClient) { Drive.setClient(driveClient); Drive.preload(); } });
   $('#suica-chargefrom').innerHTML = acctOptions($('#suica-chargefrom').value || firstOfType('card', 'a_cash'));
 };
 

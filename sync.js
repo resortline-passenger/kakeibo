@@ -111,6 +111,9 @@ const Drive = (() => {
   const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
   // ゲストページにレシート画像を載せるときだけ追加で許可をもらう（このアプリが作ったファイルだけを扱える権限）
   const SHARE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  // Suicaの利用履歴のスプレッドシートを読むときだけ追加で許可をもらう（ドライブのファイルの閲覧のみ。変更・削除はできない）
+  const READ_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+  const extraScope = share => share === true ? SHARE_SCOPE : share === 'read' ? READ_SCOPE : '';
   const GIS = 'https://accounts.google.com/gsi/client';
   const TOKEN_KEY = 'kakeibo-gtoken';
   const STATE_KEY = 'kakeibo-oauth-state';
@@ -119,6 +122,7 @@ const Drive = (() => {
   const tokenRec = () => { try { const t = JSON.parse(localStorage.getItem(TOKEN_KEY)); return t && t.exp > Date.now() + 60000 ? t : null; } catch { return null; } };
   const tokenValid = () => tokenRec()?.token || null;
   const canShare = () => !!tokenRec()?.scope?.includes('drive.file');
+  const canRead = () => !!tokenRec()?.scope?.includes('drive.readonly');
   const saveToken = (token, expiresIn, scope = '') =>
     localStorage.setItem(TOKEN_KEY, JSON.stringify({ token, scope, exp: Date.now() + (Number(expiresIn || 3600) - 60) * 1000 }));
 
@@ -141,7 +145,7 @@ const Drive = (() => {
     localStorage.setItem(STATE_KEY, JSON.stringify({ state, clientId, at: Date.now() }));
     const q = new URLSearchParams({
       client_id: clientId, redirect_uri: redirectUri(), response_type: 'token',
-      scope: share ? `${SCOPE} ${SHARE_SCOPE}` : SCOPE, state, include_granted_scopes: 'true',
+      scope: `${SCOPE} ${extraScope(share)}`.trim(), state, include_granted_scopes: 'true',
     });
     if (consent) q.set('prompt', 'consent');
     location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + q;
@@ -170,11 +174,12 @@ const Drive = (() => {
     if (usesRedirect() || !window.google?.accounts?.oauth2) return redirectSignIn(consent, share);
     return new Promise((resolve, reject) => {
       tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: clientId, scope: share ? `${SCOPE} ${SHARE_SCOPE}` : SCOPE, include_granted_scopes: true,
+        client_id: clientId, scope: `${SCOPE} ${extraScope(share)}`.trim(), include_granted_scopes: true,
         callback: r => {
           if (r.error) return reject(new Error('Googleログインに失敗しました：' + r.error));
           saveToken(r.access_token, r.expires_in, r.scope || '');
-          if (share && !(r.scope || '').includes('drive.file')) return reject(new Error('レシート画像を共有する許可が得られませんでした。もう一度お試しください'));
+          if (share === true && !(r.scope || '').includes('drive.file')) return reject(new Error('レシート画像を共有する許可が得られませんでした。もう一度お試しください'));
+          if (share === 'read' && !(r.scope || '').includes('drive.readonly')) return reject(new Error('ドライブのファイルを読む許可が得られませんでした。許可の画面でチェックを入れてください'));
           resolve(r.access_token);
         },
         error_callback: e => {
@@ -248,9 +253,19 @@ const Drive = (() => {
     for (const f of j.files || []) await req(`${API}/${f.id}`, { method: 'DELETE' }); // フォルダごと削除（中の画像も消える）
     return (j.files || []).length;
   }
+  // 名前でスプレッドシートを探す（ゴミ箱以外・更新が新しい順）
+  async function findSheets(name) {
+    const q = new URLSearchParams({
+      q: `name contains '${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`,
+      fields: 'files(id,name,modifiedTime)', orderBy: 'modifiedTime desc', pageSize: '10', spaces: 'drive',
+    });
+    return (await (await req(`${API}?${q}`)).json()).files || [];
+  }
+  // スプレッドシート（最初のシート）をCSVの文字で受け取る
+  const sheetCsv = async id => (await req(`${API}/${id}/export?mimeType=text/csv`)).text();
   const update = (id, blob) => req(`${UP}/${id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': blob.type }, body: blob });
   const remove = id => req(`${API}/${id}`, { method: 'DELETE' });
-  return { init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, canShare, list, download, create, update, remove, guestFolder, shareFile, sharedExists, removeAllShared };
+  return { init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, canShare, canRead, findSheets, sheetCsv, list, download, create, update, remove, guestFolder, shareFile, sharedExists, removeAllShared };
 })();
 
 // ---------- 同期の実行 ----------

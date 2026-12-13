@@ -111,6 +111,11 @@
       <h2>モバイルSuica 利用履歴の取り込み</h2>
       <p class="hint">モバイルSuica会員メニュー（またはSuicaアプリ）の「SF（電子マネー）利用履歴」の表をコピーして貼り付けるか、CSVファイルまたは履歴画面のスクリーンショットを選んでください。残高の連続性をチェックして、履歴の抜けを検出します。</p>
       <p class="hint">スクリーンショットは自宅PCのAI（設定の「レシートのAI解析」）で読み取り、結果を下の欄に書き出します。<b>読み間違いがあることがある</b>ので、スクショと見比べて、違う所は欄の文字を直して「読み取る」を押し直してください。複数枚のときは、履歴の新しい順（画面の上から）に選んでください。</p>
+      <div class="toolbar">
+        <label>Googleドライブのスプレッドシート <input id="suica-sheet" style="width:22em" placeholder="SF(電子マネー)利用履歴_鉄道・バス一覧"></label>
+        <button id="suica-sheet-read">ドライブから読み取る</button>
+      </div>
+      <p class="hint">「乗車日・乗車駅・降車駅・運賃・残額」の一覧（Googleスプレッドシート）を、名前で探して読み取ります。初回はGoogleの許可画面で「ドライブのファイルの閲覧」を許可してください（読むだけで、変更・削除はしません）。Googleドライブ同期の設定が必要です。</p>
       <textarea id="suica-text" rows="8" placeholder="例）&#10;12/01	入	渋谷	出	新宿	\1,820	-170&#10;12/02	カード	モバイル			\3,820	+2,000"></textarea>
       <div class="toolbar">
         <label class="btn secondary">CSVを選ぶ<input type="file" id="suica-file" accept=".csv,.txt,text/csv,text/plain" hidden></label>

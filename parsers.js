@@ -16,7 +16,7 @@ const Parsers = (() => {
 
   // 文字コード自動判定（UTF-8 → だめなら Shift_JIS）
   function decode(buf) {
-    try { return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, ''); }
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^\uFEFF/, ''); }
     catch { return new TextDecoder('shift_jis').decode(buf); }
   }
 
@@ -131,6 +131,46 @@ const Parsers = (() => {
     return { rows: rows.filter(r => r.amount != null && r.amount !== 0), gaps };
   }
 
+  // ===== モバイルSuicaの鉄道・バスの一覧（Googleスプレッドシートなど）=====
+  // 見出し：乗車日・乗車駅・降車駅・運賃・残額（・請求対象外）。古い順。チャージ・物販は載っていない
+  function parseSuicaSheet(text, latestYear) {
+    const t = nfkc(text).replace(/^\uFEFF/, '');
+    const table = t.includes('\t') ? t.split(/\r?\n/).map(l => l.split('\t')) : csv(t);
+    const hi = table.findIndex(r => r.some(c => /乗車日|利用日/.test(c)) && r.some(c => /残額|残高/.test(c)));
+    if (hi < 0) return null;
+    const H = table[hi].map(c => c.replace(/\s/g, ''));
+    const col = re => H.findIndex(c => re.test(c));
+    const C = { date: col(/乗車日|利用日/), from: col(/^(乗車駅|入場駅|入場|乗車)$/), to: col(/^(降車駅|出場駅|出場|降車)$/), fare: col(/運賃|金額|利用額/), bal: col(/残額|残高/), ex: col(/対象外/) };
+    if (C.fare < 0 || C.bal < 0) return null;
+    const rows = [];
+    for (const r of table.slice(hi + 1)) {
+      const dm = String(r[C.date] || '').match(/(?:(\d{4})[\/\-年])?(\d{1,2})[\/\-月](\d{1,2})/);
+      const fare = parseYen(String(r[C.fare] || '').replace(/[^\d,\-]/g, '')), balance = parseYen(String(r[C.bal] || '').replace(/[^\d,]/g, ''));
+      if (!dm || !Number.isFinite(fare) || !Number.isFinite(balance) || String(r[C.bal] || '').trim() === '') continue;
+      const from = String(r[C.from] ?? '').trim(), to = String(r[C.to] ?? '').trim();
+      const bus = from.match(/^バス等?\s*(?:\((.*)\))?/);
+      rows.push({
+        y: dm[1] ? +dm[1] : null, m: +dm[2], d: +dm[3], balance, amount: -Math.abs(fare),
+        type: bus ? 'bus' : 'train', from: bus ? '' : from, to: bus || /^-?$/.test(to) ? '' : to,
+        desc: bus ? (bus[1] || 'バス') : `${from} → ${to}`,
+        excluded: C.ex >= 0 && /^(true|1|はい|済|✓|☑)$/i.test(String(r[C.ex] || '').trim()),
+      });
+    }
+    if (!rows.length) return { rows: [], gaps: 0 };
+    // 新しい順なら古い順に並べ替える（乗車日の並びで判断）
+    const key = r => r.m * 100 + r.d;
+    if (rows.length > 1 && key(rows[0]) > key(rows.at(-1)) && !(rows[0].m === 12 && rows.at(-1).m === 1)) rows.reverse();
+    let y = latestYear;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (rows[i].y) y = rows[i].y;
+      else if (i < rows.length - 1 && rows[i].m > rows[i + 1].m) y--;
+      rows[i].y = y; rows[i].date = ymd(y, rows[i].m, rows[i].d);
+    }
+    // 一覧に載らないチャージ・物販の分：前の行の残高 − 運賃 と、この行の残高の差
+    rows.forEach((r, i) => { r.gap = false; r.inferred = false; r.between = i ? r.balance - (rows[i - 1].balance + r.amount) : 0; });
+    return { rows: rows.filter(r => r.amount !== 0), gaps: 0, sheet: true };
+  }
+
   // ===== 銀行の入出金明細CSV =====
   // 三井住友銀行：年月日,お引出し,お預入れ,お取り扱い内容,残高,メモ,ラベル（新しい順）
   // PayPay銀行：操作日(年),操作日(月),操作日(日),操作時刻(時),操作時刻(分),操作時刻(秒),取引順番号,摘要,お支払金額,お預り金額,残高,メモ
@@ -237,5 +277,5 @@ const Parsers = (() => {
     return { bank, rows };
   }
 
-  return { nfkc, parseYen, decode, csv, parsePayPay, parseSuica, parseBank, parseBankPdf };
+  return { nfkc, parseYen, decode, csv, parsePayPay, parseSuica, parseSuicaSheet, parseBank, parseBankPdf };
 })();
