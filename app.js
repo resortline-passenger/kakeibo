@@ -20,7 +20,9 @@ const S = { accounts: [], cats: { expense: [], income: [] }, tx: [], recons: {} 
 
 const DEFAULT_ACCOUNTS = [
   { id: 'a_cash', name: '現金（財布）', type: 'cash', initial: 0 },
-  { id: 'a_bank', name: '銀行口座', type: 'bank', initial: 0 },
+  { id: 'a_smbc', name: '三井住友銀行', type: 'bank', initial: 0 },
+  { id: 'a_ppbank', name: 'PayPay銀行', type: 'bank', initial: 0 },
+  { id: 'a_yucho', name: 'ゆうちょ銀行', type: 'bank', initial: 0 },
   { id: 'a_paypay', name: 'PayPay残高', type: 'emoney', initial: 0 },
   { id: 'a_ppoint', name: 'PayPayポイント', type: 'emoney', initial: 0 },
   { id: 'a_suica', name: 'モバイルSuica', type: 'emoney', initial: 0 },
@@ -41,6 +43,47 @@ async function load() {
   S.tx = await DB.all('tx');
 }
 const acct = id => S.accounts.find(a => a.id === id);
+// 銀行口座：明細の文字（取引先・取引方法など）から、どの銀行かを見分ける
+const BANKS = [
+  { id: 'a_smbc', name: '三井住友銀行', re: /三井住友|SMBC/i },
+  { id: 'a_ppbank', name: 'PayPay銀行', re: /PayPay銀行|ジャパンネット/i },
+  { id: 'a_yucho', name: 'ゆうちょ銀行', re: /ゆうちょ|郵便貯金|JPバンク/i },
+];
+function bankFor(text) {
+  for (const b of BANKS) if (b.re.test(text || '')) return S.accounts.find(a => a.type === 'bank' && b.re.test(a.name))?.id || null;
+  return null;
+}
+// 「銀行口座」1つだったのを、三井住友・PayPay銀行・ゆうちょの3口座に分ける（1回だけ）
+async function setupBanks() {
+  if (await DB.getMeta('banksV1', false)) return;
+  const now = Date.now();
+  let added = 0, moved = 0;
+  for (const b of BANKS) {
+    if (S.accounts.some(a => a.type === 'bank' && b.re.test(a.name))) continue;
+    S.accounts.push({ id: b.id, name: b.name, type: 'bank', initial: 0, updatedAt: now }); added++;
+  }
+  // 汎用の「銀行口座」を使っている取引は、明細に銀行名があればその口座へ
+  const generic = S.accounts.filter(a => a.type === 'bank' && !BANKS.some(b => b.re.test(a.name))).map(a => a.id);
+  for (const t of S.tx) {
+    const id = bankFor(`${t.payee || ''} ${t.memo || ''}`);
+    if (!id) continue;
+    let ch = false;
+    if (generic.includes(t.accountId)) { t.accountId = id; ch = true; }
+    if (generic.includes(t.toAccountId)) { t.toAccountId = id; ch = true; }
+    if (ch) { await saveTx(t); moved++; }
+  }
+  // 使われていない汎用の「銀行口座」は片付ける（残高照合や開始残高があれば残す）
+  let removed = 0;
+  for (const id of generic) {
+    const a = acct(id);
+    if (!a || a.initial || (S.recons[id] || []).length || S.tx.some(t => t.accountId === id || t.toAccountId === id)) continue;
+    S.accounts = S.accounts.filter(x => x.id !== id); await addTombstone('acct', id); removed++;
+  }
+  if (added || removed) await DB.setMeta('accounts', S.accounts);
+  await DB.setMeta('banksV1', true, 0);
+  const left = generic.filter(id => acct(id));
+  if (added || moved) toast(`銀行口座を三井住友・PayPay銀行・ゆうちょに分けました${moved ? `（取引${moved}件を振り分け）` : ''}${left.length ? `。「${acctName(left[0])}」の取引は銀行名が分からないため残しています` : ''}`);
+}
 const acctName = id => acct(id)?.name ?? '(削除済み口座)';
 const firstOfType = (t, fallback) => (S.accounts.find(a => a.type === t) || acct(fallback) || S.accounts[0])?.id;
 
@@ -1223,7 +1266,7 @@ async function fixPayPayBankSend() {
   const PP = acct('a_paypay') ? 'a_paypay' : firstOfType('emoney');
   const list = S.tx.filter(t => t.source === 'paypay' && t.kind === 'expense' && /口座送金|銀行口座への送金/.test(t.memo || ''));
   for (const t of list) {
-    Object.assign(t, { kind: 'transfer', accountId: t.accountId || PP, toAccountId: firstOfType('bank', 'a_bank'), payee: 'PayPay出金', memo: [t.payee, t.memo].filter(Boolean).join(' / ') });
+    Object.assign(t, { kind: 'transfer', accountId: t.accountId || PP, toAccountId: bankFor(`${t.payee} ${t.memo}`) || firstOfType('bank', 'a_bank'), payee: 'PayPay出金', memo: [t.payee, t.memo].filter(Boolean).join(' / ') });
     delete t.category;
     await saveTx(t);
   }
@@ -1248,13 +1291,13 @@ function paypayBuild(parsed) {
     const tx = { date: p.date, time: normTime(p.time), source: 'paypay', extId: ext, payee: p.partner || c, memo: [c, m].filter(Boolean).join(' / ') };
     if (p.inn) {
       tx.amount = p.inn;
-      if (/チャージ/.test(c)) Object.assign(tx, { kind: 'transfer', accountId: from, toAccountId: PP, payee: 'PayPayチャージ' });
+      if (/チャージ/.test(c)) Object.assign(tx, { kind: 'transfer', accountId: bankFor(`${p.partner} ${m}`) || from, toAccountId: PP, payee: 'PayPayチャージ', memo: [p.partner, c, m].filter(Boolean).join(' / ') });
       else if (/ポイント/.test(c) || /ポイント/.test(m)) Object.assign(tx, { kind: 'income', accountId: PT, category: 'ポイント' });
       else if (/返金|キャンセル|取消/.test(c)) Object.assign(tx, { kind: 'income', accountId: viaAcct, category: S.cats.income.includes('返金') ? '返金' : '未分類' });
       else Object.assign(tx, { kind: 'income', accountId: PP, category: S.cats.income.includes('受取') ? '受取' : '未分類' });
     } else {
       tx.amount = p.out;
-      if (PAYPAY_TO_BANK.test(c)) Object.assign(tx, { kind: 'transfer', accountId: PP, toAccountId: firstOfType('bank', from), payee: 'PayPay出金', memo: [p.partner, c, m].filter(Boolean).join(' / ') });
+      if (PAYPAY_TO_BANK.test(c)) Object.assign(tx, { kind: 'transfer', accountId: PP, toAccountId: bankFor(`${p.partner} ${m}`) || firstOfType('bank', from), payee: 'PayPay出金', memo: [p.partner, c, m].filter(Boolean).join(' / ') });
       else if (/送/.test(c)) Object.assign(tx, { kind: 'expense', accountId: viaAcct, category: S.cats.expense.includes('送金') ? '送金' : '未分類' });
       else Object.assign(tx, { kind: 'expense', accountId: viaAcct, category: guessCategory(p.partner) });
     }
@@ -1298,7 +1341,7 @@ $('#paypay-file').addEventListener('change', async e => {
 });
 $('#paypay-chargefrom').addEventListener('change', paypayRender);
 renderers.paypay = () => {
-  const v = $('#paypay-chargefrom').value || 'a_bank';
+  const v = $('#paypay-chargefrom').value || firstOfType('bank', 'a_cash');
   $('#paypay-chargefrom').innerHTML = acctOptions(v);
 };
 
@@ -1694,6 +1737,7 @@ $('#sync-disconnect').addEventListener('click', async () => {
     localStorage.removeItem('kakeibo-ai'); // 旧Claude API設定（APIキー）を削除
     await AIBox.migrate();
     await sealMigrate();
+    await setupBanks();
     await fixPayPayBankSend();
     $('#dash-month').value = thisMonth();
     $('#list-month').value = thisMonth();
