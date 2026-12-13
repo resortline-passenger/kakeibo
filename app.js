@@ -2036,12 +2036,15 @@ function renderSuicaHist() {
       : t.transit?.from || t.transit?.to ? (t.payee === 'バス' ? 'バス' : '鉄道') : t.payee === 'バス' ? 'バス' : '物販';
     const what = t.transit?.from || t.transit?.to ? `${t.transit.from || ''} → ${t.transit.to || ''}`
       : t.kind === 'transfer' ? `${acctName(d > 0 ? t.accountId : t.toAccountId)}${d > 0 ? 'から' : 'へ'}` : t.payee || '';
+    // 残高調整の分は、履歴とのずれが変わっても ⚠ にしない
+    if (isAdj(t) && lastOff != null) { lastOff -= d; if (firstOff != null) firstOff -= d; }
     const sb = t.suicaBalance, off = sb != null ? sb - bal : null;
     let jump = false;
     if (off != null) { if (firstOff == null) firstOff = off; else jump = off !== lastOff; lastOff = off; }
     return { t, d, bal, type, what, jump, prevOff: jump ? off : null };
   });
-  const shown = rows.filter(r => !m || r.t.date.startsWith(m)).reverse();
+  // 残高調整は表示しない（残高の計算には含める）
+  const shown = rows.filter(r => !isAdj(r.t) && (!m || r.t.date.startsWith(m))).reverse();
   const use = shown.filter(r => r.d < 0 && r.type !== '移動' && r.type !== '残高調整').reduce((s, r) => s - r.d, 0);
   const chg = shown.filter(r => r.type === 'チャージ').reduce((s, r) => s + r.d, 0);
   const note = lastOff ? `<p class="alert warn small">帳簿の残高は、取り込んだSuicaの履歴の残高より <b>${yen(Math.abs(lastOff))}</b> ${lastOff > 0 ? '少なく' : '多く'}なっています。${lastOff === firstOff ? '取り込んだ履歴より前の残高が帳簿に入っていないためです。「口座・照合」でモバイルSuicaの開始残高を直すか、前の履歴も取り込むと合います。' : '⚠ の行の前に、帳簿に無いチャージや支払いがあります（物販は、レシートなど別の取り込みで登録されているか確認してください）。'}<button class="link" data-goto="accounts">口座・照合へ</button></p>` : '';
