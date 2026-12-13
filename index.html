@@ -36,7 +36,8 @@
   <!-- ホーム -->
   <section id="view-dashboard" class="view active">
     <div class="toolbar">
-      <label>対象月 <input type="month" id="dash-month"></label>
+      <input type="hidden" id="dash-month">
+      <div class="monthchips" id="dash-months" role="group" aria-label="対象月"></div>
     </div>
     <div class="cards" id="dash-summary"></div>
     <div id="dash-alerts"></div>

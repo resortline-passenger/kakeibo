@@ -694,9 +694,25 @@ function assetSummary() {
 }
 
 // ---------- ホーム ----------
+// 対象月のボタン：全期間 ＋ 取引のある月（新しい順。今月は取引がなくても出す）
+function dashMonthChips(m) {
+  const months = [...new Set([thisMonth(), ...S.tx.map(t => t.date.slice(0, 7))])].filter(x => /^\d{4}-\d{2}$/.test(x)).sort().reverse();
+  let html = `<button type="button" data-m="all" class="${m === 'all' ? 'on' : ''}">全期間</button>`, yr = '';
+  for (const x of months) {
+    if (x.slice(0, 4) !== yr) { yr = x.slice(0, 4); html += `<span class="yr">${yr}年</span>`; }
+    html += `<button type="button" data-m="${x}" class="${x === m ? 'on' : ''}">${+x.slice(5)}月</button>`;
+  }
+  $('#dash-months').innerHTML = html;
+  const box = $('#dash-months'), on = $('#dash-months .on'); if (on) box.scrollLeft = Math.max(0, on.offsetLeft - box.offsetLeft - 60);
+}
+$('#dash-months').addEventListener('click', e => {
+  const b = e.target.closest('button[data-m]'); if (!b) return;
+  $('#dash-month').value = b.dataset.m; renderers.dashboard();
+});
 renderers.dashboard = () => {
-  const m = $('#dash-month').value || thisMonth();
-  const txs = S.tx.filter(t => t.date.startsWith(m));
+  const m = $('#dash-month').value || thisMonth(), all = m === 'all';
+  dashMonthChips(m);
+  const txs = all ? S.tx : S.tx.filter(t => t.date.startsWith(m));
   const inc = txs.filter(t => t.kind === 'income' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
   const exp = txs.filter(t => t.kind === 'expense' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
   const adj = txs.filter(isAdj).reduce((s, t) => s + (t.kind === 'income' ? t.amount : -t.amount), 0);
@@ -710,7 +726,7 @@ renderers.dashboard = () => {
   const alerts = [];
   const unc = S.tx.filter(t => t.category === '未分類').length;
   if (unc) alerts.push(`未分類の取引が <b>${unc}件</b> あります。<button class="link" data-goto="list-uncat">確認する</button>`);
-  if (adj) alerts.push(`この月は残高調整（帳簿と実際の残高の差）が <b>${adj > 0 ? '+' : ''}${yen(adj)}</b> あります（支出・収入には含めていません。原因の取引が分かれば登録し、調整を削除してください）。`);
+  if (adj) alerts.push(`${all ? '全期間で' : 'この月は'}残高調整（帳簿と実際の残高の差）が <b>${adj > 0 ? '+' : ''}${yen(adj)}</b> あります（支出・収入には含めていません。原因の取引が分かれば登録し、調整を削除してください）。`);
   for (const a of S.accounts) {
     const r = reconsOf(a.id).at(-1);
     if (a.type === 'invest') continue; // 証券口座の差は評価損益（資産サマリーに表示）
@@ -733,16 +749,16 @@ renderers.dashboard = () => {
   const max = ents[0]?.[1] || 1;
   $('#dash-cats').innerHTML = ents.length ? ents.map(([c, v]) =>
     `<div class="bar"><span>${esc(c)}</span><div class="track"><div class="fill" style="width:${(v / max * 100).toFixed(1)}%"></div></div><span class="num">${yen(v)}</span></div>`).join('')
-    : '<p class="muted">この月の支出はまだありません。</p>';
+    : `<p class="muted">${all ? '' : 'この月の'}支出はまだありません。</p>`;
   $('#dash-src').innerHTML = srcTable(txs, { link: true });
 };
 $('#dash-src').addEventListener('click', e => {
   const tr = e.target.closest('tr[data-src]'); if (!tr) return;
-  $('#list-month').value = $('#dash-month').value || thisMonth();
+  const dm = $('#dash-month').value || thisMonth();
+  $('#list-month').value = dm === 'all' ? '' : dm;
   $('#list-account').value = ''; $('#list-cat').value = ''; $('#list-q').value = '';
   show('list'); $('#list-src').value = tr.dataset.src; renderers.list();
 });
-$('#dash-month').addEventListener('change', renderers.dashboard);
 document.addEventListener('click', e => {
   const g = e.target.dataset?.goto;
   if (!g) return;
