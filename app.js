@@ -192,7 +192,7 @@ const KEYWORDS = [
   [/(イオン|西友|ライフ|イトーヨーカドー|マルエツ|成城石井|スーパー|業務スーパー|オーケー)/, '食費'],
   [/(マクドナルド|スターバックス|スタバ|ドトール|すき家|吉野家|松屋|ガスト|サイゼリヤ|カフェ|食堂|ラーメン|寿司)/, '外食'],
   [/(マツモトキヨシ|ウエルシア|ツルハ|スギ薬局|ドラッグ|ダイソー|セリア|無印)/, '日用品'],
-  [/(JR|鉄道|メトロ|バス|タクシー|交通|Suica|PASMO|ICOCA)/i, '交通費'],
+  [/(JR|鉄道|メトロ|バス|タクシー|交通|Suica|PASMO|ICOCA|UBER ?\*? ?TRIP|GO ?タクシー|S\.RIDE)/i, '交通費'],
   [/(ドコモ|au|ソフトバンク|楽天モバイル|ahamo|povo|LINEMO)/i, '通信費'],
   [/(電力|ガス|水道)/, '水道光熱費'],
   [/(病院|クリニック|医院|歯科|薬局)/, '医療・健康'],
@@ -1150,7 +1150,7 @@ const AIBox = {
       await DB.put('pending', p);
     }
   },
-  async add(files, { kind = '', acctId = '' } = {}) {
+  async add(files) {
     const pend = await DB.all('pending');
     for (const file of files) {
       const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
@@ -1164,12 +1164,12 @@ const AIBox = {
       const now = Date.now();
       const rec = {
         id: uid(), fileId, name: f.name, type: isPdf ? 'application/pdf' : (f.type || 'image/jpeg'), hash,
-        addedAt: now, updatedAt: now, status: 'waiting', ...(kind ? { kind, acctId } : {}),
-        dup: kind ? '' : inTx ? `このレシートは登録済みです（${stamp(inTx.date, inTx.time)} ${inTx.payee || ''} ${yen(inTx.amount)}）` : inBox ? '箱に同じ写真があります' : '',
+        addedAt: now, updatedAt: now, status: 'waiting',
+        dup: inTx ? `このレシートは登録済みです（${stamp(inTx.date, inTx.time)} ${inTx.payee || ''} ${yen(inTx.amount)}）` : inBox ? '箱に同じ写真があります' : '',
       };
       await DB.put('pending', rec); pend.push(rec);
     }
-    toast(kind === 'stmt' ? `明細のスクショ${files.length}枚を入れました` : `${files.length}枚を箱に入れました`);
+    toast(`${files.length}枚を箱に入れました`);
     this.render();
   },
   async splitInto(p, parts) {
@@ -1218,15 +1218,14 @@ const AIBox = {
       ${!synced ? '<p class="ng">⚠ Googleドライブ同期が未設定のため、この箱は他の端末に届きません（設定画面で接続してください）。</p>' : ''}
       <div class="pgrid">${waiting.map((p, i) => `<div class="pitem" data-id="${p.id}">
         ${p.type === 'application/pdf' ? '<div class="pdfthumb">PDF</div>' : thumbs[i] ? `<img src="${thumbs[i]}" alt="">` : '<div class="pdfthumb" title="他の端末で撮影（ドライブに保存済み）">☁</div>'}
-        <span class="pst ${this.analyzing.has(p.id) ? 'analyzing' : p.status}">${p.kind === 'stmt' ? '銀行明細・' : ''}${this.analyzing.has(p.id) ? '解析中…' : p.status === 'error' ? 'エラー' : '待機中'}</span>
+        <span class="pst ${this.analyzing.has(p.id) ? 'analyzing' : p.status}">${this.analyzing.has(p.id) ? '解析中…' : p.status === 'error' ? 'エラー' : '待機中'}</span>
         ${!this.analyzing.has(p.id) ? '<button class="small secondary pdel" title="箱から削除">×</button>' : ''}
         ${p.error ? `<div class="perr">${esc(p.error)}</div>` : ''}${p.dup ? `<div class="perr">${esc(p.dup)}</div>` : ''}
       </div>`).join('') || '<p class="muted">箱は空です。📷で撮影するか、ファイルを選んでください。</p>'}</div>
       ${can ? `<div class="toolbar"><button id="ai-start" ${n && !this.running ? '' : 'disabled'}>${this.running ? 'AI解析中…' : `AI解析スタート（${n}枚）`}</button></div>` : ''}
     </div>`;
-    const done = all.filter(p => p.status === 'done' && p.kind !== 'stmt'); // 銀行明細は「銀行明細」画面で照合する
+    const done = all.filter(p => p.status === 'done' && p.kind !== 'stmt');
     for (const p of done) if (!this.cards.has(p.id)) this.card(p);
-    if (currentView === 'bank') Bank.render();
     for (const [id, el] of this.cards) if (!done.some(p => p.id === id)) { el.remove(); this.cards.delete(id); }
   },
   async start() {
@@ -1245,13 +1244,6 @@ const AIBox = {
       if (!p || p.status === 'done' || fatal) { this.analyzing.delete(q.id); continue; } // 他の端末で削除・解析済み／接続できない
       try {
         const blob = await this.blobOf(p);
-        if (p.kind === 'stmt') { // 銀行明細のスクショ
-          p.result = await AI.readStatement(blob);
-          p.status = 'done'; p.error = ''; ok++;
-          if (await DB.get('pending', p.id)) { p.updatedAt = Date.now(); await DB.put('pending', p); }
-          this.analyzing.delete(p.id); this.render();
-          continue;
-        }
         // 1枚の写真に複数のレシートが写っていれば切り分ける（切り抜き済み・PDF・判定済みは除く）
         if (!p.photoId && p.type !== 'application/pdf' && p.split !== false) {
           const parts = await AI.split(blob);
@@ -1558,39 +1550,22 @@ renderers.paypay = () => {
 const CARD_CO = /ジ[エェ]シビ|JCB|三井住友カ|ミツイスミトモカ|楽天カ|ラクテンカ|セゾン|イオンカ|ビ[ユュ]カ|エポス|オリコ|アプラス|ニコス|NICOS|アメ[ッツ]クス|AMEX|ダイナス/i;
 const isCardCo = s => CARD_CO.test(s.replace(/[\s\-ー−ｰ‐]/g, ''));
 const nk = s => Parsers.nfkc(s || '').replace(/\s+/g, ' ');
-// 残高のつながりで1行ずつ確かめる。新しい行の残高 − 1つ古い行の残高 ＝ ±金額 になっていれば、その行は正しく読めている
-//  ok:    前後の残高と一致（入金・出金も残高の増減で確定）
-//  fixed: 金額だけ1文字読み違えていたので残高の差から直した
-//  flag:  合わない（読み間違い・画面の端で切れた行・明細の抜け）→ 最初はチェックを外す
-const stmtKey = r => r.balance != null ? [r.date, r.amount, r.balance].join('|') : [r.date, r.time, r.amount, nk(r.description)].join('|');
-const oneOff = (a, b) => { a = String(a); b = String(b); if (a.length !== b.length) return false; let n = 0; for (let i = 0; i < a.length; i++) n += a[i] !== b[i]; return n === 1; };
+// 残高のつながりで1行ずつ確かめる。新しい行の残高 − 1つ古い行の残高 ＝ ±金額 になっていれば、その行は明細どおり
+//  ok:   前後の残高と一致
+//  flag: 合わない（CSVの途中が欠けている・期間の途中から始まっている）→ 最初はチェックを外す
 function stmtCheck(rows) {
-  const out = rows.map(r => ({ ...r, flag: '', ok: false, fixed: '' }));
+  const out = rows.map(r => ({ ...r, flag: '', ok: false }));
   const n = out.length;
   if (!n) return out;
   const newestFirst = out[0].date >= out.at(-1).date;
   const seq = newestFirst ? out : [...out].reverse(); // 新しい順に並べて確かめる
-  const has = i => seq[i]?.balance != null;
-  const d = i => seq[i].balance - seq[i + 1].balance; // i行目による残高の増減
-  const link = i => i >= 0 && i < n - 1 && has(i) && has(i + 1) && Math.abs(d(i)) === seq[i].amount;
-  const good = [];
-  for (let i = 0; i < n - 1; i++) good[i] = link(i);
   for (let i = 0; i < n - 1; i++) {
     const a = seq[i], b = seq[i + 1];
-    if (!has(i) || !has(i + 1)) continue;
-    if (good[i]) { a.direction = d(i) > 0 ? 'in' : 'out'; a.ok = true; continue; }
-    const topOk = i === 0 || good[i - 1], botOk = good[i + 1];
-    const diff = Math.abs(d(i));
-    if (topOk && botOk && diff > 0 && oneOff(diff, a.amount)) { // 金額の数字1つの読み違い
-      a.fixed = `金額を ${yen(a.amount)} と読みましたが、残高の差から ${yen(diff)} に直しました`;
-      a.amount = diff; a.direction = d(i) > 0 ? 'in' : 'out'; a.ok = true; good[i] = true; continue;
-    }
-    if (i + 1 === n - 1 && !botOk) { b.flag = '前の行と残高が合いません。画面の端で切れた行を読み違えた可能性があります'; continue; }
-    if (topOk && botOk) { a.flag = `残高の差（${yen(diff)}）と金額が合いません。この間に明細の抜けがあるか、金額の読み間違いです`; continue; }
-    if (!topOk) a.flag = '前後の残高と合いません。金額・残高・入出金の読み間違いの可能性があります';
-    else b.flag = '前後の残高と合いません。金額・残高・入出金の読み間違いの可能性があります';
+    if (a.balance == null || b.balance == null) continue;
+    const d = a.balance - b.balance;
+    if (Math.abs(d) === a.amount && (d > 0) === (a.direction === 'in')) a.ok = true;
+    else a.flag = `1つ前の行の残高（${yen(b.balance)}）から計算が合いません（差 ${yen(Math.abs(d))}）。この間の明細が欠けていないか確認してください`;
   }
-  // いちばん古い行は確かめる相手がないので、1つ新しい行とつながっていれば残高だけ確認済み
   return out;
 }
 const dayDiff = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
@@ -1613,31 +1588,33 @@ async function fixStmtNames() {
   if (list.length) { await DB.putMany('tx', list); toast(`銀行明細の取引${list.length}件の名前を「えきねっと」などに直しました`); }
   await DB.setMeta('stmtNamesV1', true, 0);
 }
+// デビットの利用番号（V123456）。払い戻しは買ったときと同じ番号で載る。V000000 は番号なし
+const vnum = x => { const v = (Parsers.nfkc(String(x || '')).match(/V(?:サガク|差額)?\s*(\d{5,})/) || [])[1] || ''; return /^0+$/.test(v) ? '' : v; };
+const balIn = x => (String(x || '').match(/残高 ¥([\d,]+)/) || [])[1]?.replace(/,/g, '');
+const FURIKOMI = /振込|フリコミ|ﾌﾘｺﾐ/;
 function bankBuild(acctId, rawRows) {
   const A = acctId, ids = extIds(), used = new Set();
   const PP = acct('a_paypay') ? 'a_paypay' : firstOfType('emoney');
   const near = (t, r, days = 1) => dayDiff(t.date, r.date) <= days && (!normTime(t.time) || !r.time || dayDiff(t.date, r.date) > 0 || Math.abs(payMin(t) - payMin({ date: r.date, time: r.time })) <= 15);
   const rows = stmtCheck(rawRows);
-  return rows.map((r, i) => {
-    const out = r.direction === 'out', desc = nk(r.description);
-    const ext = `bank:${A}:${r.date}:${r.time}:${r.direction}:${r.amount}:${r.balance ?? desc}`;
+  return rows.map(r => {
+    const out = r.direction === 'out', desc = nk(r.description), rv = vnum(desc);
+    const ext = `bank:${A}:${r.date}:${r.time}:${r.direction}:${r.amount}:${r.balance ?? ''}:${compact(desc)}`;
     const alias = stmtName(desc);
     const tx = { date: r.date, time: r.time, amount: r.amount, source: 'bank', extId: ext, payee: alias?.payee || desc, memo: [alias ? `明細：${desc}` : '', `${acctName(A)}の明細${r.balance != null ? `（残高 ${yen(r.balance)}）` : ''}`].filter(Boolean).join(' / ') };
     const res = { tx, r, dup: ids.has(ext), note: '', warn: !!r.flag };
     if (res.dup) { res.note = '取り込み済み'; return res; }
     // 1) 帳簿にこの口座の同じ入出金がある → 登録済み
     const touches = t => out ? ((t.kind === 'expense' || t.kind === 'transfer') && t.accountId === A) : ((t.kind === 'income' && t.accountId === A) || (t.kind === 'transfer' && t.toAccountId === A));
-    // 支払い：レシートなどで先に登録した分は、明細に数日遅れて載っても同じ支払い（デビット）。店名が似ているものを優先
-    // 同じ口座の明細から取り込んだ取引は、同じ日・同じ利用番号（V123456）・同じ残高のときだけ同じ行（同額の別の支払いと取り違えない）
-    const vnum = x => (Parsers.nfkc(String(x || '')).match(/V\d{5,}/) || [])[0] || '';
-    const balIn = x => (String(x || '').match(/残高 ¥([\d,]+)/) || [])[1]?.replace(/,/g, '');
+    // 同じ口座の明細から取り込んだ取引は、同じ日・同じ利用番号・同じ残高のときだけ同じ行（同額の別の支払いと取り違えない）
     const sameStmtRow = t => {
       if (t.date !== r.date) return false;
-      const tv = vnum(`${t.payee} ${t.memo}`), rv = vnum(desc), tb = balIn(t.memo);
+      const tv = vnum(`${t.payee} ${t.memo}`), tb = balIn(t.memo);
       if (tv && rv && tv !== rv) return false;
       if (tb != null && r.balance != null && +tb !== r.balance) return false;
       return true;
     };
+    // レシートなどで先に登録した支払いは、明細に数日遅れて載っても同じ支払い（デビット）。店名が似ているものを優先
     const nearOut = t => t.source === 'bank' && t.accountId === A ? sameStmtRow(t)
       : out && t.kind === 'expense' && t.source !== 'bank' ? debitNear(t.date, r.date) : near(t, r);
     const sim = t => nameSim(t.payee, desc) || (alias && nameSim(t.payee, alias.payee));
@@ -1650,15 +1627,19 @@ function bankBuild(acctId, rawRows) {
       if (!hasRef(same, ext)) { same.refs = [...new Set([...(same.refs || []), ext])]; saveTx(same); } // 次回からはこの明細行を取り込み済みと判定
       return res;
     }
-    // 2) PayPayとの資金移動で、PayPay履歴側に別の銀行口座で登録済み → 口座をこの銀行に直す
-    const ppT = S.tx.find(t => !used.has(t.id) && t.kind === 'transfer' && t.amount === r.amount && near(t, r)
-      && (out ? t.toAccountId === PP && acct(t.accountId)?.type === 'bank' : t.accountId === PP && acct(t.toAccountId)?.type === 'bank'));
-    if (ppT) {
-      used.add(ppT.id);
-      res.note = `🔁 PayPay履歴で登録済みの資金移動（${stampLabel(ppT)}）。口座を「${acctName(out ? ppT.accountId : ppT.toAccountId)}」→「${acctName(A)}」に直します`;
-      Object.assign(tx, { kind: 'transfer', accountId: out ? A : PP, toAccountId: out ? PP : A });
-      tx._apply = async () => { if (out) ppT.accountId = A; else ppT.toAccountId = A; ppT.refs = [...new Set([...(ppT.refs || []), ext])]; await saveTx(ppT); };
-      return res;
+    // 2) 電子マネー（PayPay・Suicaなど）との資金移動が、その履歴の取り込みで別の口座から登録済み → 口座をこの銀行に直す
+    const wallet = acctFor(desc, ['emoney']) || (/PAY ?PAY|ペイペイ/i.test(desc) ? PP : null);
+    if (wallet) {
+      const wt = S.tx.filter(t => !used.has(t.id) && t.kind === 'transfer' && t.amount === r.amount
+        && (out ? t.toAccountId === wallet && t.accountId !== A : t.accountId === wallet && t.toAccountId !== A)
+        && (rv ? debitNear(t.date, r.date) : near(t, r))).sort(rank)[0];
+      if (wt) {
+        used.add(wt.id);
+        res.note = `🔁 ${SOURCE[wt.source] || ''}で登録済みの${acctName(wallet)}との資金移動（${stampLabel(wt)}）。口座を「${acctName(out ? wt.accountId : wt.toAccountId)}」→「${acctName(A)}」に直します`;
+        Object.assign(tx, { kind: 'transfer', accountId: out ? A : wallet, toAccountId: out ? wallet : A });
+        tx._apply = async () => { if (out) wt.accountId = A; else wt.toAccountId = A; wt.refs = [...new Set([...(wt.refs || []), ext])]; await saveTx(wt); };
+        return res;
+      }
     }
     // 3) 別の銀行の明細で取り込んだ逆向きの入出金 → 自分の口座間の振替にまとめる
     const pair = S.tx.find(t => !used.has(t.id) && !isAdj(t) && t.source === 'bank' && t.amount === r.amount && t.accountId !== A && dayDiff(t.date, r.date) <= 2
@@ -1686,88 +1667,85 @@ function bankBuild(acctId, rawRows) {
       return res;
     }
     // 5) 帳簿に無い入出金 → 内容から分類して登録候補にする
-    const wallet = out && acctFor(desc, ['emoney']);
-    if (wallet && wallet !== PP) {
-      Object.assign(tx, { kind: 'transfer', accountId: A, toAccountId: wallet, payee: CHARGE });
+    if (out && wallet) {
+      Object.assign(tx, { kind: 'transfer', accountId: A, toAccountId: wallet, payee: wallet === PP ? 'PayPayチャージ' : CHARGE });
       res.note = `🔁 ${acctName(wallet)}へのチャージ（${acctName(A)} → ${acctName(wallet)}）`;
-    } else if (/PAY ?PAY|ペイペイ/i.test(desc)) {
-      Object.assign(tx, out ? { kind: 'transfer', accountId: A, toAccountId: PP, payee: 'PayPayチャージ' } : { kind: 'transfer', accountId: PP, toAccountId: A, payee: 'PayPay出金' });
-      res.note = '🔁 PayPayとの資金移動（PayPay履歴にはまだありません）';
+    } else if (!out && wallet === PP) {
+      Object.assign(tx, { kind: 'transfer', accountId: PP, toAccountId: A, payee: 'PayPay出金' });
+      res.note = `🔁 PayPayからの出金（PayPay残高 → ${acctName(A)}）`;
     } else if (out && (isCardCo(desc) || acctFor(desc, ['card']))) {
       const card = acctFor(desc, ['card']) || firstOfType('card');
       Object.assign(tx, { kind: 'transfer', accountId: A, toAccountId: card, payee: CARD_PAY });
       res.note = `💳 カードの引き落とし（${acctName(A)} → ${acctName(card)}）`;
     } else if (out) {
-      Object.assign(tx, { kind: 'expense', accountId: A, category: alias?.category || (/^振込|フリコミ/.test(desc) ? (S.cats.expense.includes('送金') ? '送金' : '未分類') : guessCategory(desc.replace(/\s/g, ''))) });
-      res.note = /^振込|フリコミ/.test(desc) ? '⚠ 帳簿に無い振込。自分の別口座への移動なら、その口座の明細も取り込むと振替にまとまります' : '⚠ 帳簿に無い支払い（登録漏れ）';
+      const furi = FURIKOMI.test(desc);
+      // 差額（「Vｻｶﾞｸ519777」など）：同じ利用番号の元の支払いと同じ名前・カテゴリにする
+      const orig = rv && /サガク|差額/.test(desc) && (rows.filter(x => x !== r && vnum(x.description) === rv && !/サガク|差額/.test(nk(x.description))).sort((a, b) => (a.direction === 'in') - (b.direction === 'in'))[0]
+        || S.tx.find(t => t.kind === 'expense' && vnum(`${t.payee} ${t.memo}`) === rv));
+      if (orig) {
+        const od = orig.description ? nk(orig.description) : orig.payee, oa = stmtName(od);
+        tx.payee = `${oa?.payee || od.replace(/^V\d+\s*/, '')}（差額）`;
+        tx.category = orig.category || oa?.category || guessCategory(od.replace(/\s/g, ''));
+      }
+      Object.assign(tx, { kind: 'expense', accountId: A, category: tx.category || alias?.category || (furi ? (S.cats.expense.includes('送金') ? '送金' : '未分類') : guessCategory(desc.replace(/\s/g, ''))) });
+      res.note = furi ? `⚠ 帳簿に無い振込。${/証券|シヨウケン|ショウケン/.test(desc) ? '証券口座への入金なら、「口座・照合」で証券口座を追加して振替に変えてください' : '自分の別口座への移動なら、その口座の明細も取り込むと振替にまとまります'}` : '⚠ 帳簿に無い支払い（登録漏れ）';
       res.warn = true;
     } else {
-      const refund = rows.some(x => x !== r && x.direction === 'out' && x.amount === r.amount && dayDiff(x.date, r.date) <= 7 && nk(x.description).replace(/^V\d+\s*/, '') === desc.replace(/^V\d+\s*/, ''));
-      const cat = refund ? '返金' : /利息|リソク/.test(desc) ? '利息' : /^振込|フリコミ/.test(desc) ? '受取' : '未分類';
+      // 払い戻し：同じ利用番号（V123456）・同じ金額の支払いが、この明細か帳簿にある
+      const isSagaku = x => /サガク|差額/.test(nk(x.description));
+      const bought = rv && (rows.filter(x => x !== r && x.direction === 'out' && x.amount === r.amount && vnum(x.description) === rv).sort((a, b) => isSagaku(a) - isSagaku(b))[0]
+        || S.tx.find(t => t.kind === 'expense' && t.amount === r.amount && vnum(`${t.payee} ${t.memo}`) === rv));
+      const refund = !!bought || rows.some(x => x !== r && x.direction === 'out' && x.amount === r.amount && dayDiff(x.date, r.date) <= 7 && nk(x.description).replace(/^V\d+\s*/, '') === desc.replace(/^V\d+\s*/, ''));
+      const cat = refund ? '返金' : /給料|給与|キユウヨ|キュウヨ/.test(desc) ? '給与' : /賞与|ボーナス/.test(desc) ? '賞与' : /利息|リソク/.test(desc) ? '利息' : FURIKOMI.test(desc) ? '受取' : '未分類';
       Object.assign(tx, { kind: 'income', accountId: A, category: S.cats.income.includes(cat) ? cat : '未分類' });
-      res.note = refund ? `↩ 同じ内容・金額の支払いの返金${alias ? `（${alias.payee}の払い戻し）` : ''}` : '⚠ 帳簿に無い入金';
-      res.warn = !refund;
+      const what = bought ? (bought.description ? nk(bought.description).replace(/^V\d+\s*/, '') : bought.payee) : alias?.payee;
+      res.note = refund ? `↩ 払い戻し${what ? `（${what}${bought?.date ? ` ${bought.date.slice(5).replace('-', '/')}` : ''}）` : ''}` : cat !== '未分類' ? `入金（${cat}）` : '⚠ 帳簿に無い入金';
+      res.warn = !refund && cat === '未分類';
+      if (refund) tx.payee = `${alias?.payee || (what ? what : desc)}の払い戻し`;
     }
-    if (r.flag) { res.note = `⚠ ${r.flag}　/　${res.note}`; res.uncheck = res.warn = true; } // 読み違いの疑いがある行は最初はチェックしない
+    if (r.flag) { res.note = `⚠ ${r.flag}　/　${res.note}`; res.uncheck = res.warn = true; } // 計算が合わない行は最初はチェックしない
     return res;
   });
 }
+// 銀行の入出金明細CSVを取り込む
+const BANK_OF_CSV = { smbc: /三井住友|SMBC/i, ppbank: /PayPay銀行|ジャパンネット/i, yucho: /ゆうちょ|郵便貯金/ };
 const Bank = {
-  acct: '',
-  items: async () => (await DB.all('pending')).filter(p => p.kind === 'stmt'),
-  async render() {
+  raw: null, name: '',
+  render() {
     const sel = $('#bank-acct');
-    const banks = S.accounts.filter(a => a.type === 'bank');
-    const cur = sel.value || this.acct || banks[0]?.id || S.accounts[0]?.id;
+    const cur = sel.value || S.accounts.find(a => a.type === 'bank')?.id || S.accounts[0]?.id;
     sel.innerHTML = acctOptions(cur);
-    const items = await this.items(), can = AI.configured();
-    const byAcct = new Map();
-    for (const p of items) { const g = byAcct.get(p.acctId) || { wait: 0, done: 0, err: 0, rows: 0 }; g[p.status === 'done' ? 'done' : p.status === 'error' ? 'err' : 'wait']++; g.rows += p.result?.rows?.length || 0; byAcct.set(p.acctId, g); }
-    const waiting = items.filter(p => p.status !== 'done').length;
-    $('#bank-box').innerHTML = (items.length ? `<table><tr><th>口座</th><th>スクショ</th><th></th></tr>${[...byAcct].map(([id, g]) => `<tr data-acct="${id}"><td>${esc(acctName(id))}</td>
-        <td>${g.done ? `読み取り済み ${g.done}枚（${g.rows}行）` : ''}${g.wait ? ` 解析待ち ${g.wait}枚` : ''}${g.err ? ` <span class="ng">エラー ${g.err}枚</span>` : ''}</td>
-        <td class="nowrap">${g.done ? '<button class="small bank-open">照合して取り込む</button> ' : ''}<button class="small secondary bank-clear">削除</button></td></tr>`).join('')}</table>` : '<p class="muted">まだスクショはありません。</p>')
-      + (waiting ? (can ? `<div class="toolbar"><button id="bank-start" ${AIBox.running ? 'disabled' : ''}>${AIBox.running ? 'AI解析中…' : `AI解析スタート（${waiting}枚）`}</button></div>`
-        : '<p class="hint">スクショはGoogleドライブ経由で自宅PCに届きます。自宅PCでこの画面を開き「AI解析スタート」を押してください。</p>') : '');
   },
-  // 口座の読み取り済みスクショの行をまとめる（重なった行は1つに。画面の並び順は保つ）
-  async rowsOf(acctId) {
-    const items = (await this.items()).filter(p => p.acctId === acctId && p.status === 'done').sort((a, b) => a.addedAt - b.addedAt);
-    const seen = new Set(), raw = [];
-    for (const p of items) for (const r of (p.edited || p.result?.rows || [])) {
-      const k = stmtKey(r);
-      if (!seen.has(k)) { seen.add(k); raw.push(r); }
-    }
-    return { items, raw };
+  async load(file) {
+    const res = Parsers.parseBank(Parsers.decode(await file.arrayBuffer()));
+    if (!res.rows.length) { $('#bank-preview').innerHTML = `<div class="alert warn">${esc(res.error || '取り込める明細の行がありませんでした')}</div>`; return; }
+    // CSVの形式から口座を選ぶ（違っていれば選び直せる）
+    const re = BANK_OF_CSV[res.bank];
+    const auto = re && S.accounts.find(a => a.type === 'bank' && re.test(a.name));
+    if (auto) $('#bank-acct').value = auto.id;
+    this.raw = res.rows; this.name = file.name; this.skipped = res.skipped || 0; this.fmt = res.bank;
+    this.open();
   },
-  async open(acctId) {
-    this.acct = acctId;
-    const { items, raw } = await this.rowsOf(acctId);
+  open() {
+    if (!this.raw) return;
+    const acctId = $('#bank-acct').value, raw = this.raw;
     const box = $('#bank-preview');
-    const urls = [];
-    for (const p of items) { try { urls.push(URL.createObjectURL(await AIBox.blobOf(p))); } catch {} }
-    this.urls?.forEach(u => URL.revokeObjectURL(u)); this.urls = urls;
     const chk = stmtCheck(raw);
-    const nOk = chk.filter(r => r.ok).length, nFix = chk.filter(r => r.fixed).length, nFlag = chk.filter(r => r.flag).length;
+    const nFlag = chk.filter(r => r.flag).length;
+    const dates = raw.map(r => r.date).sort();
+    const fmt = { smbc: '三井住友銀行', ppbank: 'PayPay銀行', yucho: 'ゆうちょ銀行' }[this.fmt];
     box.innerHTML = `<div class="panel"><h2>${esc(acctName(acctId))}の明細と帳簿の照合</h2>
-      <p class="${nFlag ? 'alert warn' : 'alert okbox'}">読み取り ${raw.length}行：残高のつながりで確認できた行 <b>${nOk}</b>${nFix ? `（うち金額を直した行 ${nFix}）` : ''}${nFlag ? `、<b>合わない行 ${nFlag}</b>（最初はチェックを外しています。スクショと見比べて「読み取り結果を直す」で直してください）` : ''}。${raw.length - nOk - nFlag ? `残り${raw.length - nOk - nFlag}行は確かめる相手がない（一番古い行・残高の表示がない）ので、スクショと見比べてください。` : ''}</p>
-      <div class="stmt-wrap">
-        <div class="stmt-shots">${urls.map(u => `<img src="${u}" alt="明細のスクショ">`).join('') || '<p class="muted">スクショがありません</p>'}</div>
-        <div class="stmt-main">
-          <div class="toolbar"><button class="secondary small" id="stmt-edit">読み取り結果を直す</button></div>
-          <div id="stmt-editor" hidden></div>
-          <p class="hint">灰色＝帳簿に登録済み。🔁＝口座間の資金移動、💳＝カードの引き落とし、⚠＝帳簿に無い入出金（登録漏れの可能性）。チェックした行を登録・修正します。</p>
-          <div class="tbl"></div>
-        </div>
-      </div></div>`;
-    const mark = r => r.fixed ? `<span class="ts ts-edited" title="${esc(r.fixed)}">✎ 残高で補正</span>` : r.ok ? '<span class="ts ts-ok">✓ 残高で確認</span>' : r.flag ? '<span class="ts ts-tamper">⚠ 合わない</span>' : '<span class="ts ts-none">未確認</span>';
+      <p class="hint">${esc(this.name)}（${fmt ? `${fmt}の形式・` : ''}${dates[0]}〜${dates.at(-1)}・${raw.length}行${this.skipped ? `・読めなかった行 ${this.skipped}` : ''}）。口座が違うときは上で選び直してください。</p>
+      <p class="${nFlag ? 'alert warn' : 'alert okbox'}">${nFlag ? `残高の計算が合わない行が <b>${nFlag}</b> 行あります。CSVの途中が欠けている可能性があります（最初はチェックを外しています）。` : '全行の残高の計算が合っています（明細の抜けはありません）。'}</p>
+      <p class="hint">灰色＝帳簿に登録済み。🔁＝口座間・電子マネーとの資金移動、💳＝カードの引き落とし、↩＝払い戻し、⚠＝帳簿に無い入出金（登録漏れの可能性）。チェックした行を登録・修正します。</p>
+      <div class="tbl"></div></div>`;
     importTable($('.tbl', box), bankBuild(acctId, raw), [
-      { label: '日時', render: x => `${x.r.date}${x.r.time ? `<br><span class="muted">${x.r.time}</span>` : ''}<br>${mark(x.r)}` },
-      { label: '明細の内容', render: x => esc(x.tx.payee === CARD_PAY || x.tx.payee === 'PayPayチャージ' || x.tx.payee === 'PayPay出金' ? nk(x.r.description) : x.tx.payee) + (x.r.fixed ? `<div class="small muted">${esc(x.r.fixed)}</div>` : '') + (x.note ? `<div class="small ${x.dup ? 'muted' : x.warn ? 'ng' : 'ok'}">${esc(x.note)}</div>` : '') },
+      { label: '日付', render: x => `${x.r.date}${x.r.time ? `<br><span class="muted">${x.r.time}</span>` : ''}` },
+      { label: '明細の内容', render: x => esc(nk(x.r.description)) + (x.tx.payee !== nk(x.r.description) && !x.dup ? `<div class="small">→ ${esc(x.tx.payee)}</div>` : '') + (x.note ? `<div class="small ${x.dup ? 'muted' : x.warn ? 'ng' : 'ok'}">${esc(x.note)}</div>` : '') },
       { label: '入出金', num: true, render: x => x.r.direction === 'in' ? `<span class="inc">+${yen(x.r.amount)}</span>` : `<span class="exp">-${yen(x.r.amount)}</span>` },
       { label: '残高', num: true, render: x => x.r.balance != null ? yen(x.r.balance) : '—' },
     ], async () => {
-      // 明細の残高を、その日の終わりの残高として記録（照合用）。残高で確認できた行だけ使う
+      // 明細の残高を、その日の終わりの残高として記録（照合用）。計算が合う行だけ使う
       let rec = 0;
       if ($('#bank-bal').checked) {
         const fin = new Map(); const ok = stmtCheck(raw).filter(r => r.balance != null && !r.flag);
@@ -1780,65 +1758,23 @@ const Bank = {
         }
         if (rec) await DB.setMeta('recons', S.recons);
       }
-      for (const p of items) { await addTombstone('pend', p.id); await DB.del('pending', p.id); await AIBox.dropFileIfUnused(p.fileId, p.id); }
-      this.urls?.forEach(u => URL.revokeObjectURL(u)); this.urls = [];
+      this.raw = null;
       box.innerHTML = `<div class="alert okbox">取り込みが終わりました。${rec ? `明細の残高 ${rec}日分を「口座・照合」に記録しました。差額が0円なら漏れはありません。<button class="link" data-goto="accounts">残高の記録を見る</button>` : ''}</div>`;
-      this.render();
     });
-    $('#stmt-edit', box).onclick = () => this.editor(acctId, items, raw);
-  },
-  // 読み取り結果をスクショと見比べて手で直す（直した内容は同期され、照合し直す）
-  editor(acctId, items, raw) {
-    const ed = $('#stmt-editor'); ed.hidden = false; $('#stmt-edit').disabled = true;
-    const chk = stmtCheck(raw);
-    const row = (r, i) => `<tr data-i="${i}" class="${chk[i]?.flag ? 'warn' : ''}">
-      <td><input type="date" class="e-date" value="${esc(r.date)}"></td>
-      <td><input type="time" class="e-time" value="${esc(r.time || '')}"></td>
-      <td><input class="e-desc" value="${esc(r.description)}"></td>
-      <td><select class="e-dir"><option value="in" ${r.direction === 'in' ? 'selected' : ''}>入金 +</option><option value="out" ${r.direction === 'out' ? 'selected' : ''}>出金 −</option></select></td>
-      <td><input type="number" class="e-amt" min="1" value="${r.amount}"></td>
-      <td><input type="number" class="e-bal" min="0" value="${r.balance ?? ''}" placeholder="なし"></td>
-      <td><button type="button" class="small secondary e-del" title="この行を消す（画面の端で切れた行など）">✕</button></td></tr>`;
-    ed.innerHTML = `<div class="tablewrap"><table class="stmt-edit"><tr><th>日付</th><th>時刻</th><th>内容</th><th>入出金</th><th>金額</th><th>残高</th><th></th></tr>${raw.map(row).join('')}</table></div>
-      <div class="toolbar"><button type="button" class="small secondary" id="e-add">＋ 読み落とした行を追加</button>
-      <button type="button" id="e-save">直した内容で照合し直す</button><button type="button" class="secondary" id="e-cancel">やめる</button></div>`;
-    const tbl = $('table', ed);
-    tbl.addEventListener('click', e => { if (e.target.classList.contains('e-del')) e.target.closest('tr').remove(); });
-    $('#e-add', ed).onclick = () => tbl.insertAdjacentHTML('beforeend', row({ date: raw.at(-1)?.date || today(), time: '', description: '', direction: 'out', amount: '', balance: null }, -1));
-    $('#e-cancel', ed).onclick = () => this.open(acctId);
-    $('#e-save', ed).onclick = async () => {
-      const rows = $$('tr[data-i]', tbl).map(tr => {
-        const v = c => $(c, tr).value.trim();
-        const bal = v('.e-bal');
-        return { date: v('.e-date'), time: v('.e-time').slice(0, 5), description: v('.e-desc'), direction: v('.e-dir'), amount: Math.abs(Math.round(Number(v('.e-amt')) || 0)), balance: bal === '' ? null : Math.round(Number(bal)) };
-      }).filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.amount > 0);
-      // 直した結果は先頭のスクショに保存し、ほかのスクショの分はまとめ済みにする
-      const now = Date.now();
-      for (const [k, p] of items.entries()) { p.edited = k === 0 ? rows : []; p.updatedAt = now; await DB.put('pending', p); }
-
-      toast('読み取り結果を直しました');
-      this.open(acctId);
-    };
   },
 };
+// 以前のスクショ読み取り機能で箱に入れた明細の画像は片付ける（1回だけ）
+async function dropStmtShots() {
+  if (await DB.getMeta('stmtShotsGone', false)) return;
+  for (const p of (await DB.all('pending')).filter(p => p.kind === 'stmt')) await AIBox.discard(p);
+  await DB.setMeta('stmtShotsGone', true, 0);
+}
 renderers.bank = () => Bank.render();
 $('#bank-file').addEventListener('change', async e => {
-  const files = [...e.target.files]; e.target.value = '';
-  if (!files.length) return;
-  await AIBox.add(files, { kind: 'stmt', acctId: $('#bank-acct').value });
-  Bank.render();
+  const f = e.target.files[0]; e.target.value = '';
+  if (f) await Bank.load(f);
 });
-$('#bank-acct').addEventListener('change', e => { Bank.acct = e.target.value; });
-$('#bank-box').addEventListener('click', async e => {
-  if (e.target.id === 'bank-start') { AIBox.start(); return; }
-  const tr = e.target.closest('tr[data-acct]'); if (!tr) return;
-  if (e.target.classList.contains('bank-open')) return Bank.open(tr.dataset.acct);
-  if (e.target.classList.contains('bank-clear')) {
-    if (!confirm(`「${acctName(tr.dataset.acct)}」の明細スクショをすべて削除しますか？（登録済みの取引は消えません）`)) return;
-    for (const p of (await Bank.items()).filter(p => p.acctId === tr.dataset.acct)) await AIBox.discard(p);
-    $('#bank-preview').innerHTML = ''; Bank.render();
-  }
-});
+$('#bank-acct').addEventListener('change', () => Bank.open());
 
 // ---------- Suica ----------
 function suicaRun(text) {
@@ -2280,6 +2216,7 @@ $('#sync-disconnect').addEventListener('click', async () => {
     await setupWallets();
     await fixPayPayBankSend();
     await fixStmtNames();
+    await dropStmtShots();
     $('#dash-month').value = thisMonth();
     $('#list-month').value = thisMonth();
     refreshPayeeList();

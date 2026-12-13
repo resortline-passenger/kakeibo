@@ -215,16 +215,6 @@ form .row > * { min-width: 0; }
 .tsbar .tsf.on { border-color: currentColor; box-shadow: 0 0 0 1px currentColor inset; }
 @media (max-width: 720px) { #list-table .c-date .ts { margin-left: 4px; } #list-table .c-date br { display: none; } }
 
-/* 銀行明細：スクショと読み取り結果を並べる */
-.stmt-wrap { display: grid; grid-template-columns: minmax(180px, 300px) 1fr; gap: 14px; align-items: start; }
-.stmt-shots { position: sticky; top: 8px; max-height: 85vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line, #ddd); border-radius: 8px; padding: 6px; }
-.stmt-shots img { width: 100%; height: auto; display: block; }
-.stmt-main { min-width: 0; }
-table.stmt-edit input, table.stmt-edit select { width: 100%; min-width: 0; }
-table.stmt-edit .e-desc { min-width: 10em; }
-table.stmt-edit .e-amt, table.stmt-edit .e-bal { min-width: 6.5em; text-align: right; }
-@media (max-width: 1000px) { .stmt-wrap { grid-template-columns: 1fr; } .stmt-shots { position: static; max-height: 50vh; } }
-
 /* 入力元別の金額 */
 .srctable { width: 100%; }
 .srctable td, .srctable th { white-space: nowrap; }

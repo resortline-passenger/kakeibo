@@ -131,5 +131,46 @@ const Parsers = (() => {
     return { rows: rows.filter(r => r.amount != null && r.amount !== 0), gaps };
   }
 
-  return { nfkc, parseYen, decode, csv, parsePayPay, parseSuica };
+  // ===== 銀行の入出金明細CSV =====
+  // 三井住友銀行：年月日,お引出し,お預入れ,お取り扱い内容,残高,メモ,ラベル（新しい順）
+  // PayPay銀行：操作日(年),操作日(月),操作日(日),操作時刻(時),操作時刻(分),操作時刻(秒),取引順番号,摘要,お支払金額,お預り金額,残高,メモ
+  // そのほかの銀行も、見出しの言葉（日付・出金・入金・内容・残高）から列を見分ける
+  function bankDate(s) {
+    const t = nfkc(String(s || '')).trim();
+    let m = t.match(/^(\d{4})[\/\-.年](\d{1,2})[\/\-.月](\d{1,2})/) || t.match(/^(\d{4})(\d{2})(\d{2})$/);
+    if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+    return '';
+  }
+  function parseBank(text) {
+    const rows = csv(text);
+    const hi = rows.findIndex(r => r.some(c => /残高|現在高/.test(nfkc(c))) && r.some(c => /日/.test(nfkc(c))));
+    if (hi < 0) return { bank: '', rows: [], error: '見出し（年月日・残高など）が見つかりません。銀行の入出金明細のCSVか確認してください' };
+    const head = rows[hi].map(c => nfkc(c).replace(/\s/g, ''));
+    const col = re => head.findIndex(h => re.test(h));
+    const cols = re => head.map((h, i) => re.test(h) ? i : -1).filter(i => i >= 0);
+    const bank = head.includes('お取り扱い内容') ? 'smbc' : head.some(h => /^操作日/.test(h)) ? 'ppbank' : head.some(h => /現在\(貸付\)高|受入金額|払出金額/.test(h)) ? 'yucho' : '';
+    const iY = col(/操作日\(年\)|^年$/), iM = col(/操作日\(月\)|^月$/), iD = col(/操作日\(日\)|^日$/);
+    const iDate = col(/年月日|取引日|日付|お取引日|操作日$/);
+    const iHH = col(/時刻\(時\)/), iMM = col(/時刻\(分\)/), iTime = col(/^(時刻|取引時刻|操作時刻)$/);
+    const iOut = col(/引出|出金|支払|払出|払戻/), iIn = col(/預入|入金|預り|受入/);
+    const iAmt = col(/^(金額|取引金額)$/), iBal = col(/残高|現在高|現在\(貸付\)高/);
+    const iDesc = cols(/取り扱い内容|摘要|内容|詳細|取引名|お取引内容|取引区分/);
+    if (iBal < 0 || (iOut < 0 && iIn < 0 && iAmt < 0) || (iDate < 0 && iY < 0)) return { bank, rows: [], error: '入出金・残高の列が見つかりません。対応していない形式のCSVです' };
+    const out = []; let skipped = 0;
+    for (const r of rows.slice(hi + 1)) {
+      const date = iY >= 0 ? bankDate(`${r[iY]}/${r[iM]}/${r[iD]}`) : bankDate(r[iDate]);
+      const o = iOut >= 0 ? parseYen(r[iOut]) : null, n = iIn >= 0 ? parseYen(r[iIn]) : null, a = iAmt >= 0 ? parseYen(r[iAmt]) : null;
+      const amount = o || n || (a != null ? Math.abs(a) : null);
+      if (!date || !amount) { skipped++; continue; }
+      const direction = o ? 'out' : n ? 'in' : a < 0 ? 'out' : 'in';
+      const hh = iHH >= 0 ? r[iHH] : '', mm = iMM >= 0 ? r[iMM] : '';
+      const time = hh !== '' && mm !== '' && hh != null ? `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}` : iTime >= 0 ? (nfkc(r[iTime]).match(/^\d{1,2}:\d{2}/)?.[0]?.padStart(5, '0') || '') : '';
+      const description = iDesc.map(i => nfkc(r[i] || '').trim()).filter(Boolean).join(' ');
+      const bal = parseYen(r[iBal]);
+      out.push({ date, time, description, direction, amount, balance: bal == null ? null : bal });
+    }
+    return { bank, rows: out, skipped };
+  }
+
+  return { nfkc, parseYen, decode, csv, parsePayPay, parseSuica, parseBank };
 })();
