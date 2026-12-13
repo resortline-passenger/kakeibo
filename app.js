@@ -1942,8 +1942,9 @@ $('#suica-shot').addEventListener('change', async e => {
     box.innerHTML = '<div class="alert">AIの準備中…（初回は20秒ほどかかります）</div>';
     await AI.warm();
     for (const [i, f] of files.entries()) {
-      box.innerHTML = `<div class="alert">スクショを読み取り中… ${i + 1} / ${files.length}枚目</div>`;
-      for (const r of await AI.readSuica(f)) {
+      const msg = row => { box.innerHTML = `<div class="alert">スクショを読み取り中… ${files.length > 1 ? `${i + 1} / ${files.length}枚目・` : ''}${row || ''}</div>`; };
+      msg();
+      for (const r of await AI.readSuica(f, { onRow: (n, of) => msg(`${n} / ${of}行目`) })) {
         const key = [r.m, r.d, r.amount, r.balance].join('|');
         if (!seen.has(key)) { seen.add(key); rows.push(r); }
       }

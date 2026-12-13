@@ -273,8 +273,81 @@ const AI = (() => {
       };
     }).filter(r => r && r.m >= 1 && r.m <= 12 && r.d >= 1 && r.d <= 31 && r.balance != null);
   }
+  // ===== 罫線のある履歴表（モバイルSuicaの「SF（電子マネー）利用履歴」）：罫線で1行ずつ切り出して読む =====
+  // 灰色の横線・縦線を探す。見つからなければ null（下の分割読み取りを使う）
+  function findGrid(c) {
+    const W = c.width, H = c.height, d = c.getContext('2d').getImageData(0, 0, W, H).data;
+    const gray = i => { const r = d[i], g = d[i + 1], b = d[i + 2], l = (r + g + b) / 3; return l < 238 && l > 110 && Math.max(r, g, b) - Math.min(r, g, b) < 25; };
+    const group = xs => { const out = []; for (const v of xs) { if (out.length && v - out.at(-1).b <= 3) out.at(-1).b = v; else out.push({ a: v, b: v }); } return out; };
+    const hy = [];
+    for (let y = 0; y < H; y++) { let n = 0; for (let x = 0; x < W; x++) if (gray((y * W + x) * 4)) n++; if (n > W * 0.85) hy.push(y); }
+    const seps = group(hy);
+    if (seps.length < 3) return null;
+    const top = seps[0].b, bot = seps.at(-1).a, vx = [];
+    for (let x = 0; x < W; x++) { let n = 0; for (let y = top; y < bot; y++) if (gray((y * W + x) * 4)) n++; if (n > (bot - top) * 0.85) vx.push(x); }
+    const cols = group(vx).filter(v => v.a > W * 0.05 && v.b < W * 0.95).map(v => Math.round((v.a + v.b) / 2));
+    const rows = [];
+    for (let i = 0; i < seps.length - 1; i++) rows.push({ y: seps[i].b + 1, h: seps[i + 1].a - seps[i].b - 1 });
+    const hs = rows.map(r => r.h).filter(h => h > 30).sort((x, y) => x - y), med = hs[hs.length >> 1] || 0;
+    const ok = rows.filter(r => r.h > med * 0.6);
+    // 一番下の行（罫線の下）：ほぼ全部見えていれば読む
+    if (H - seps.at(-1).b > med * 0.8) ok.push({ y: seps.at(-1).b + 1, h: Math.min(H - seps.at(-1).b - 1, Math.round(med * 1.2)) });
+    return ok.length >= 2 ? { rows: ok, cols } : null;
+  }
+  const cellSchema = keys => ({ type: 'object', required: keys, properties: Object.fromEntries(keys.map(k => [k, { type: 'string' }])) });
+  async function readCells(src, x, y, w, h, keys, system) {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(src, x, y, w, h, 0, 0, w, h);
+    const j = await call('/api/chat', {
+      model: cfg().model, stream: false, keep_alive: '15m', format: cellSchema(keys), options: { temperature: 0 },
+      messages: [{ role: 'system', content: system }, { role: 'user', content: '書き写してください', images: [await toBase64Jpeg(c)] }],
+    });
+    try { return JSON.parse(j.message?.content || '{}'); } catch { return {}; }
+  }
+  const ROW_SYS = '交通系ICカードの利用履歴の表の1行の画像です。左から「日付」「種別（上段・下段）」「場所（上段・下段）」の欄があります。各欄の文字を見えるとおりに書き写してください。空欄は空文字。記号（＊など）もそのまま書く。';
+  const NUM_SYS = '利用履歴の表の金額の欄の画像です。上段（残高。「¥」が付いている）と下段（利用額。「-」が付くことがある）の数字を、見えるとおりに記号も含めて書き写してください。空欄は空文字。';
+  const num = s => { const t = String(s || '').normalize('NFKC').replace(/[−ー–]/g, '-').replace(/[^\d,+\-]/g, ''); const m = t.match(/([+\-]?)([\d,]*\d)/); return m ? { sign: m[1], v: +m[2].replace(/,/g, '') } : null; };
+  async function readSuicaGrid(img, grid, onRow) {
+    const W = img.width, split = grid.cols.length ? grid.cols.at(-1) : Math.round(W * 0.72);
+    const out = [];
+    for (const [i, r] of grid.rows.entries()) {
+      onRow?.(i + 1, grid.rows.length);
+      const a = await readCells(img, 0, r.y, split, r.h, ['date', 'kind_top', 'kind_bottom', 'place_top', 'place_bottom'], ROW_SYS);
+      const n = await readCells(img, split, r.y, W - split, r.h, ['number_top', 'number_bottom'], NUM_SYS);
+      const dm = String(a.date || '').normalize('NFKC').match(/(?:(\d{4})\D)?(\d{1,2})\/(\d{1,2})/);
+      const k1 = String(a.kind_top || '').normalize('NFKC').replace(/\s/g, ''), k2 = String(a.kind_bottom || '').normalize('NFKC').replace(/\s/g, '');
+      const bal = num(n.number_top), amt = num(n.number_bottom);
+      if (!bal && !amt) continue; // 見出しなど
+      const place = String(a.place_top || '').normalize('NFKC').replace(/\s+/g, ''), place2 = String(a.place_bottom || '').normalize('NFKC').replace(/\s+/g, '');
+      // 種別が読めず場所も空欄の支払いは、物販（店での買い物）のことがほとんど
+      const type = /入|出|精算/.test(k1 + k2) ? 'train' : /バス/.test(k1) ? 'bus' : /カード|現金|チャージ|入金|ポイント|オート/.test(k1) ? 'charge'
+        : /物販/.test(k1) || (!place && !place2 && amt?.sign === '-') ? 'shop' : 'other';
+      // 符号のない利用額：チャージ・払い戻しは入金、それ以外は支払い
+      const amount = !amt ? null : amt.sign === '-' ? -amt.v : amt.sign === '+' || type === 'charge' ? amt.v : -amt.v;
+      out.push({ y: dm?.[1] ? +dm[1] : null, m: dm ? +dm[2] : null, d: dm ? +dm[3] : null, type,
+        from: type === 'train' ? place : '', to: type === 'train' ? place2 : '', place: type === 'train' ? '' : [place, place2].filter(Boolean).join(' '),
+        amount, balance: bal && !bal.sign ? bal.v : null });
+    }
+    // 日付が読めない行は上の行と同じ日。残高が読めない行は前後の行の残高と利用額から計算する（画面は新しい順）
+    for (let i = 0; i < out.length; i++) if (out[i].m == null && i) Object.assign(out[i], { y: out[i - 1].y, m: out[i - 1].m, d: out[i - 1].d });
+    for (let pass = 0; pass < 2; pass++) for (let i = 0; i < out.length; i++) {
+      const r = out[i], older = out[i + 1], newer = out[i - 1];
+      if (r.balance == null && older?.balance != null && r.amount != null) r.balance = older.balance + r.amount;
+      if (r.balance == null && newer?.balance != null && newer.amount != null) r.balance = newer.balance - newer.amount;
+      if (r.amount == null && r.balance != null && older?.balance != null) r.amount = r.balance - older.balance;
+    }
+    return out.filter(r => r.m >= 1 && r.m <= 12 && r.d >= 1 && r.d <= 31 && r.balance != null && r.balance >= 0).map(r => ({ ...r, amount: r.amount ?? 0 }));
+  }
   // 縦に長いスクショは重なりを持たせて分割して読み、重なった行は1つにまとめる
-  async function readSuica(blob, { tile = 1.9, overlap = 0.2, maxPx = 1600 } = {}) {
+  async function readSuica(blob, { tile = 1.9, overlap = 0.2, maxPx = 1600, onRow } = {}) {
+    {
+      const full = await createImageBitmap(blob);
+      const k = Math.min(1, maxPx / full.width);
+      const c = document.createElement('canvas'); c.width = Math.round(full.width * k); c.height = Math.round(full.height * k);
+      c.getContext('2d').drawImage(full, 0, 0, c.width, c.height); full.close?.();
+      const grid = findGrid(c);
+      if (grid) return readSuicaGrid(c, grid, onRow);
+    }
     const img = await createImageBitmap(blob);
     const W = img.width, H = img.height, tileH = Math.round(W * tile), step = Math.round(tileH * (1 - overlap));
     const rows = [], seen = new Set();
