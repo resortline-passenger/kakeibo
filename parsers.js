@@ -172,5 +172,70 @@ const Parsers = (() => {
     return { bank, rows: out, skipped };
   }
 
-  return { nfkc, parseYen, decode, csv, parsePayPay, parseSuica, parseBank };
+  // ===== 銀行の取引明細PDF（PayPay銀行「取引明細照会」など） =====
+  // pages: ページごとの文字の並び [{x, y, w, s}]（pdf.jsの座標。yは下から上）
+  // 金額は列の位置（右端のx）で「お引き出し」か「お預け入れ」かを見分ける（文字だけでは区別できない）
+  function parseBankPdf(pages) {
+    const rows = [];
+    let bank = '', cols = null;
+    const clean = s => nfkc(s).replace(/\s+/g, '');
+    for (const items of pages) {
+      // 同じ高さの文字を1行にまとめる
+      const lines = [];
+      for (const it of [...items].filter(i => i.s.trim()).sort((a, b) => b.y - a.y || a.x - b.x)) {
+        const l = lines.find(l => Math.abs(l.y - it.y) <= 3);
+        if (l) l.items.push(it); else lines.push({ y: it.y, items: [it] });
+      }
+      for (const l of lines) l.items.sort((a, b) => a.x - b.x);
+      // 見出しの行から列の位置を決める
+      for (const l of lines) {
+        const txt = clean(l.items.map(i => i.s).join(''));
+        if (!/お引き?出し|出金/.test(txt) || !/お預け?入れ|入金/.test(txt) || !/残高/.test(txt)) continue;
+        const R = i => i.x + i.w;
+        const both = l.items.find(i => /お引き?出し/.test(clean(i.s)) && /お預け?入れ/.test(clean(i.s)));
+        const wd = l.items.find(i => /お引き?出し|出金/.test(clean(i.s))), dp = l.items.find(i => /お預け?入れ|入金/.test(clean(i.s)));
+        const outR = both ? both.x + both.w / 2 : R(wd), inR = both ? R(both) : R(dp);
+        // 「残高」「摘要」は1文字ずつのこともある
+        const zan = l.items.find(i => /^残/.test(clean(i.s))), teki = l.items.find(i => /^摘/.test(clean(i.s)));
+        const balL = zan ? zan.x - 10 : inR + 10;
+        cols = { amtL: (both || wd).x - 20, mid: (outR + inR) / 2, balL, descL: null, tekiX: teki?.x };
+        if (/取引明細照会/.test(clean(lines.map(x => x.items.map(i => i.s).join('')).join('')))) bank = 'ppbank';
+        break;
+      }
+      if (!cols) continue;
+      for (const l of lines) {
+        const its = l.items;
+        const time = its.find(i => /^\d{1,2}:\d{2}(:\d{2})?$/.test(clean(i.s)));
+        if (!time) continue;
+        const dateTxt = clean(its.filter(i => i.x + i.w <= time.x + 1).map(i => i.s).join(''));
+        const dm = dateTxt.match(/(\d{4})\/?(\d{1,2})\/(\d{1,2})/);
+        if (!dm) continue;
+        const date = `${dm[1]}-${dm[2].padStart(2, '0')}-${dm[3].padStart(2, '0')}`;
+        const nums = its.filter(i => i.x >= cols.amtL && /^[\d,]+$/.test(clean(i.s)) && /,|\d/.test(i.s));
+        // 残高＝残高の列にある数字、金額＝その左の数字
+        const balItem = nums.filter(i => i.x + i.w >= cols.balL).sort((a, b) => a.x - b.x)[0];
+        const amtItem = nums.filter(i => i !== balItem && i.x + i.w < cols.balL).at(-1);
+        if (!amtItem) continue;
+        const descL = balItem ? balItem.x + balItem.w + 2 : cols.balL + 60;
+        // 文字の間隔が狭いものはつなげる（1文字ずつ置かれていることがある）
+        let description = '', prevR = null;
+        for (const i of its.filter(i => i.x >= descL)) {
+          if (prevR != null && i.x - prevR > 1.5) description += ' ';
+          description += i.s; prevR = i.x + i.w;
+        }
+        // 「5 A 2 9 3 0 0 2」「P a y P a y」のように1文字ずつ空いた英数字をつなげる
+        description = nfkc(description).replace(/\s+/g, ' ').trim()
+          .replace(/(?<=^| )(?:[!-~] )+[!-~](?= |$)/g, m => m.replace(/ /g, ''));
+        rows.push({
+          date, time: clean(time.s).slice(0, 5).padStart(5, '0'), description,
+          direction: amtItem.x + amtItem.w > cols.mid ? 'in' : 'out',
+          amount: parseYen(clean(amtItem.s)), balance: balItem ? parseYen(clean(balItem.s)) : null,
+        });
+      }
+    }
+    if (!cols) return { bank, rows: [], error: '明細の見出し（お引き出し・お預け入れ・残高）が見つかりません。銀行の取引明細のPDFか確認してください' };
+    return { bank, rows };
+  }
+
+  return { nfkc, parseYen, decode, csv, parsePayPay, parseSuica, parseBank, parseBankPdf };
 })();

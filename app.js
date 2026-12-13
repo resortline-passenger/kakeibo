@@ -293,7 +293,17 @@ async function imageToCanvas(blob, max = 2000) {
 async function pdfOpen(buf) {
   await loadScript(...LIBS.pdf);
   pdfjsLib.GlobalWorkerOptions.workerSrc = await verifiedBlobUrl(LIBS.pdfWorker);
-  return pdfjsLib.getDocument({ data: buf, isEvalSupported: false }).promise;
+  // 日本語のPDF（請求書・銀行明細など）の文字を読むための文字コード表（pdf.js公式のcmaps。アプリに同梱）
+  return pdfjsLib.getDocument({ data: buf, isEvalSupported: false, cMapUrl: new URL('cmaps/', location.href).href, cMapPacked: true }).promise;
+}
+// PDFの全ページの文字と位置（銀行明細の読み取り用。画像にはしない）
+async function pdfTextItems(buf) {
+  const pdf = await pdfOpen(buf), pages = [];
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const tc = await (await pdf.getPage(n)).getTextContent();
+    pages.push(tc.items.map(i => ({ x: i.transform[4], y: i.transform[5], w: i.width, s: i.str })));
+  }
+  return pages;
 }
 async function pdfPageCanvas(pdf, scale = 2) {
   const page = await pdf.getPage(1);
@@ -564,7 +574,7 @@ const DEBIT_LAG = 7;
 const lagDays = (buy, post) => (Date.parse(post) - Date.parse(buy)) / 864e5;
 const debitNear = (buy, post) => { const d = lagDays(buy, post); return d >= -1 && d <= DEBIT_LAG; };
 // 店名が似ているか（明細の「V123456 ﾛｰｿﾝ」とレシートの「ローソン 新宿店」など）。3文字以上の共通部分があれば似ている
-const stripStmt = x => compact(String(x || '').replace(/^\s*(?:V\d+|デビット|ﾃﾞﾋﾞｯﾄ|Visaデビット(?:お支払い)?|JCBデビット)\s*/i, ''));
+const stripStmt = x => compact(Parsers.nfkc(String(x || '')).replace(/^\s*(?:V\d+|V ?デビット|デビット|Visa ?デビット(?:お支払い)?|JCBデビット)\s*/i, '').replace(/\s*\d[A-Z]\d{6}\s*$/, ''));
 function nameSim(a, b) {
   const x = stripStmt(a), y = stripStmt(b);
   if (x.length < 3 || y.length < 3) return false;
@@ -1633,8 +1643,12 @@ const dayDiff = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
 // 明細の摘要の読み替え：分かりにくい表記を、何の支払いか分かる名前とカテゴリにする（元の表記はメモに残す）
 const STMT_NAMES = [
   { re: /JR\s*EAST\s*VIEW\s*PLAZA/i, payee: 'えきねっと（JR東日本）', category: '交通費' },
+  { re: /(JR\s*ヒガシニホン|JR東日本)\s*エキネ[ツッ]?ト/i, payee: 'えきねっと（JR東日本）', category: '交通費' },
 ];
-const stmtName = desc => STMT_NAMES.find(x => x.re.test(Parsers.nfkc(String(desc || '').replace(/^\s*V\d+\s*/, ''))));
+// 明細の摘要から「V123456」「Vデビット」や末尾の承認番号（PayPay銀行の「5A293002」）を外した店名
+const stmtBase = desc => Parsers.nfkc(String(desc || '')).replace(/\s+/g, ' ').trim()
+  .replace(/^(?:V\d+|V ?デビット|デビット)\s*/, '').replace(/\s*\d[A-Z]\d{6}$/, '') || String(desc || '');
+const stmtName = desc => STMT_NAMES.find(x => x.re.test(stmtBase(desc)));
 // 取り込み済みの銀行明細の取引にも読み替えを当てる（1回だけ）
 async function fixStmtNames() {
   if (await DB.getMeta('stmtNamesV1', false)) return;
@@ -1650,9 +1664,10 @@ async function fixStmtNames() {
   await DB.setMeta('stmtNamesV1', true, 0);
 }
 // デビットの利用番号（V123456）。払い戻しは買ったときと同じ番号で載る。V000000 は番号なし
-const vnum = x => { const v = (Parsers.nfkc(String(x || '')).match(/V(?:サガク|差額)?\s*(\d{5,})/) || [])[1] || ''; return /^0+$/.test(v) ? '' : v; };
+const vnum = x => { const t = Parsers.nfkc(String(x || '')); const v = (t.match(/V(?:サガク|差額)?\s*(\d{5,})/) || t.match(/(?:^|[^0-9A-Z])(\d[A-Z]\d{6})(?![0-9A-Z])/) || [])[1] || ''; return /^0+$/.test(v) ? '' : v; };
 const balIn = x => (String(x || '').match(/残高 ¥([\d,]+)/) || [])[1]?.replace(/,/g, '');
 const FURIKOMI = /振込|フリコミ|ﾌﾘｺﾐ/;
+const SAGAKU = /サガク|差額|デビットお支払い\s*\(\s*\d[A-Z]\d{6}\s*\)/;
 function bankBuild(acctId, rawRows) {
   const A = acctId, ids = extIds(), used = new Set();
   const PP = acct('a_paypay') ? 'a_paypay' : firstOfType('emoney');
@@ -1662,7 +1677,7 @@ function bankBuild(acctId, rawRows) {
     const out = r.direction === 'out', desc = nk(r.description), rv = vnum(desc);
     const ext = `bank:${A}:${r.date}:${r.time}:${r.direction}:${r.amount}:${r.balance ?? ''}:${compact(desc)}`;
     const alias = stmtName(desc);
-    const tx = { date: r.date, time: r.time, amount: r.amount, source: 'bank', extId: ext, payee: alias?.payee || desc, memo: [alias ? `明細：${desc}` : '', `${acctName(A)}の明細${r.balance != null ? `（残高 ${yen(r.balance)}）` : ''}`].filter(Boolean).join(' / ') };
+    const tx = { date: r.date, time: r.time, amount: r.amount, source: 'bank', extId: ext, payee: alias?.payee || stmtBase(desc), memo: [alias ? `明細：${desc}` : '', `${acctName(A)}の明細${r.balance != null ? `（残高 ${yen(r.balance)}）` : ''}`].filter(Boolean).join(' / ') };
     const res = { tx, r, dup: ids.has(ext), note: '', warn: !!r.flag };
     if (res.dup) { res.note = '取り込み済み'; return res; }
     // 1) 帳簿にこの口座の同じ入出金がある → 登録済み
@@ -1706,7 +1721,8 @@ function bankBuild(acctId, rawRows) {
       return res;
     }
     // 2) 電子マネー（PayPay・Suicaなど）との資金移動が、その履歴の取り込みで別の口座から登録済み → 口座をこの銀行に直す
-    const wallet = acctFor(desc, ['emoney']) || (/PAY ?PAY|ペイペイ/i.test(desc) ? PP : null);
+    const wallet = acctFor(desc, ['emoney']) || (/PAY ?PAY|ペイペイ/i.test(desc) ? PP : null)
+      || (/スイカ|SUICA/i.test(desc) ? S.accounts.find(a => a.type === 'emoney' && /suica|スイカ/i.test(a.name))?.id : null);
     if (wallet) {
       const wt = S.tx.filter(t => !used.has(t.id) && t.kind === 'transfer' && t.amount === r.amount
         && (out ? t.toAccountId === wallet && t.accountId !== A : t.accountId === wallet && t.toAccountId !== A)
@@ -1758,28 +1774,28 @@ function bankBuild(acctId, rawRows) {
     } else if (out) {
       const furi = FURIKOMI.test(desc);
       // 差額（「Vｻｶﾞｸ519777」など）：同じ利用番号の元の支払いと同じ名前・カテゴリにする
-      const orig = rv && /サガク|差額/.test(desc) && (rows.filter(x => x !== r && vnum(x.description) === rv && !/サガク|差額/.test(nk(x.description))).sort((a, b) => (a.direction === 'in') - (b.direction === 'in'))[0]
+      const orig = rv && SAGAKU.test(desc) && (rows.filter(x => x !== r && vnum(x.description) === rv && !SAGAKU.test(nk(x.description))).sort((a, b) => (a.direction === 'in') - (b.direction === 'in'))[0]
         || S.tx.find(t => t.kind === 'expense' && vnum(`${t.payee} ${t.memo}`) === rv));
       if (orig) {
         const od = orig.description ? nk(orig.description) : orig.payee, oa = stmtName(od);
-        tx.payee = `${oa?.payee || od.replace(/^V\d+\s*/, '')}（差額）`;
-        tx.category = orig.category || oa?.category || guessCategory(od.replace(/\s/g, ''));
+        tx.payee = `${oa?.payee || stmtBase(od)}（${/サガク|差額/.test(desc) ? '差額' : '確定'}）`;
+        tx.category = orig.category || oa?.category || guessCategory(stmtBase(od).replace(/\s/g, ''));
       }
-      Object.assign(tx, { kind: 'expense', accountId: A, category: tx.category || alias?.category || (furi ? (S.cats.expense.includes('送金') ? '送金' : '未分類') : guessCategory(desc.replace(/\s/g, ''))) });
+      Object.assign(tx, { kind: 'expense', accountId: A, category: tx.category || alias?.category || (furi ? (S.cats.expense.includes('送金') ? '送金' : '未分類') : guessCategory(stmtBase(desc).replace(/\s/g, ''))) });
       res.note = furi ? `⚠ 帳簿に無い振込。${/証券|シヨウケン|ショウケン/.test(desc) ? '証券口座への入金なら、「口座・照合」で証券口座を追加して振替に変えてください' : '自分の別口座への移動なら、その口座の明細も取り込むと振替にまとまります'}` : '⚠ 帳簿に無い支払い（登録漏れ）';
       res.warn = true;
     } else {
       // 払い戻し：同じ利用番号（V123456）・同じ金額の支払いが、この明細か帳簿にある
-      const isSagaku = x => /サガク|差額/.test(nk(x.description));
+      const isSagaku = x => SAGAKU.test(nk(x.description));
       const bought = rv && (rows.filter(x => x !== r && x.direction === 'out' && x.amount === r.amount && vnum(x.description) === rv).sort((a, b) => isSagaku(a) - isSagaku(b))[0]
         || S.tx.find(t => t.kind === 'expense' && t.amount === r.amount && vnum(`${t.payee} ${t.memo}`) === rv));
-      const refund = !!bought || rows.some(x => x !== r && x.direction === 'out' && x.amount === r.amount && dayDiff(x.date, r.date) <= 7 && nk(x.description).replace(/^V\d+\s*/, '') === desc.replace(/^V\d+\s*/, ''));
+      const refund = !!bought || rows.some(x => x !== r && x.direction === 'out' && x.amount === r.amount && dayDiff(x.date, r.date) <= 7 && stmtBase(x.description) === stmtBase(desc));
       const cat = refund ? '返金' : /給料|給与|キユウヨ|キュウヨ/.test(desc) ? '給与' : /賞与|ボーナス/.test(desc) ? '賞与' : /利息|リソク/.test(desc) ? '利息' : FURIKOMI.test(desc) ? '受取' : '未分類';
       Object.assign(tx, { kind: 'income', accountId: A, category: S.cats.income.includes(cat) ? cat : '未分類' });
-      const what = bought ? (bought.description ? nk(bought.description).replace(/^V\d+\s*/, '') : bought.payee) : alias?.payee;
+      const what = alias?.payee || (bought ? (bought.description ? stmtBase(bought.description) : bought.payee) : '');
       res.note = refund ? `↩ 払い戻し${what ? `（${what}${bought?.date ? ` ${bought.date.slice(5).replace('-', '/')}` : ''}）` : ''}` : cat !== '未分類' ? `入金（${cat}）` : '⚠ 帳簿に無い入金';
       res.warn = !refund && cat === '未分類';
-      if (refund) tx.payee = `${alias?.payee || (what ? what : desc)}の払い戻し`;
+      if (refund) tx.payee = `${what || stmtBase(desc)}の払い戻し`;
     }
     if (r.flag) { res.note = `⚠ ${r.flag}　/　${res.note}`; res.uncheck = res.warn = true; } // 計算が合わない行は最初はチェックしない
     return res;
@@ -1795,7 +1811,11 @@ const Bank = {
     sel.innerHTML = acctOptions(cur);
   },
   async load(file) {
-    const res = Parsers.parseBank(Parsers.decode(await file.arrayBuffer()));
+    const buf = await file.arrayBuffer();
+    const isPdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf';
+    let res;
+    try { res = isPdf ? Parsers.parseBankPdf(await pdfTextItems(buf)) : Parsers.parseBank(Parsers.decode(buf)); }
+    catch (err) { console.error(err); res = { rows: [], error: `${isPdf ? 'PDF' : 'CSV'}を読み取れませんでした（${err.message}）` }; }
     if (!res.rows.length) { $('#bank-preview').innerHTML = `<div class="alert warn">${esc(res.error || '取り込める明細の行がありませんでした')}</div>`; return; }
     // CSVの形式から口座を選ぶ（違っていれば選び直せる）
     const re = BANK_OF_CSV[res.bank];
@@ -1812,9 +1832,10 @@ const Bank = {
     const nFlag = chk.filter(r => r.flag).length;
     const dates = raw.map(r => r.date).sort();
     const fmt = { smbc: '三井住友銀行', ppbank: 'PayPay銀行', yucho: 'ゆうちょ銀行' }[this.fmt];
+    const kind = /\.pdf$/i.test(this.name) ? 'PDF' : 'CSV';
     box.innerHTML = `<div class="panel"><h2>${esc(acctName(acctId))}の明細と帳簿の照合</h2>
-      <p class="hint">${esc(this.name)}（${fmt ? `${fmt}の形式・` : ''}${dates[0]}〜${dates.at(-1)}・${raw.length}行${this.skipped ? `・読めなかった行 ${this.skipped}` : ''}）。口座が違うときは上で選び直してください。</p>
-      <p class="${nFlag ? 'alert warn' : 'alert okbox'}">${nFlag ? `残高の計算が合わない行が <b>${nFlag}</b> 行あります。CSVの途中が欠けている可能性があります（最初はチェックを外しています）。` : '全行の残高の計算が合っています（明細の抜けはありません）。'}</p>
+      <p class="hint">${esc(this.name)}（${fmt ? `${fmt}の${kind}・` : ''}${dates[0]}〜${dates.at(-1)}・${raw.length}行${this.skipped ? `・読めなかった行 ${this.skipped}` : ''}）。口座が違うときは上で選び直してください。</p>
+      <p class="${nFlag ? 'alert warn' : 'alert okbox'}">${nFlag ? `残高の計算が合わない行が <b>${nFlag}</b> 行あります。${kind}の途中が欠けている可能性があります（最初はチェックを外しています）。` : '全行の残高の計算が合っています（明細の抜けはありません）。'}</p>
       <p class="hint">灰色＝帳簿に登録済み。🔁＝口座間・電子マネーとの資金移動、💳＝カードの引き落とし、↩＝払い戻し、⚠＝帳簿に無い入出金（登録漏れの可能性）。チェックした行を登録・修正します。</p>
       <div class="tbl"></div></div>`;
     importTable($('.tbl', box), bankBuild(acctId, raw), [
