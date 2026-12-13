@@ -12,7 +12,7 @@ const AI = (() => {
   function schema(categories) {
     return {
       type: 'object',
-      required: ['is_receipt', 'store_name', 'date', 'time', 'total', 'payment_method', 'category', 'items', 'note'],
+      required: ['is_receipt', 'store_name', 'date', 'time', 'total', 'payment_method', 'payment_text', 'category', 'items', 'note'],
       properties: {
         is_receipt: { type: 'boolean' },
         store_name: { type: 'string' },
@@ -20,6 +20,7 @@ const AI = (() => {
         time: { type: 'string' },
         total: { type: 'integer' },
         payment_method: { type: 'string', enum: ['cash', 'credit_card', 'paypay', 'suica', 'other_emoney', 'unknown'] },
+        payment_text: { type: 'string' },
         category: { type: 'string', enum: categories },
         items: { type: 'array', items: { type: 'object', required: ['name', 'price', 'genre'], properties: { name: { type: 'string' }, price: { type: 'integer' }, genre: { type: 'string' } } } },
         note: { type: 'string' },
@@ -33,7 +34,8 @@ const AI = (() => {
 - date: 利用日 YYYY-MM-DD。和暦（令和n年）は西暦に直す。年が印字されていない場合だけ、今日以前で最も近い日付にする。読めなければ空文字
 - time: 利用時刻 HH:MM（24時間表記。午後3時5分→15:05）。読めなければ空文字
 - total: 実際に支払った税込の合計金額（円・整数）。「合計」「お会計」「ご請求額」「お支払金額」の金額。「小計」「お預り」「お釣り」「(内)消費税」「対象額」は合計ではない。読めなければ0
-- payment_method: クレジット/VISA/カード→credit_card、PayPay→paypay、Suica/交通系IC→suica、その他の電子マネー・QR決済→other_emoney、「お預り」「お釣り」がある→cash、不明→unknown
+- payment_method: クレジット/VISA/カード→credit_card、PayPay→paypay、Suica/交通系IC→suica、その他の電子マネー・QR決済→other_emoney、「お預り」「お釣り」がある→cash、不明→unknown。AEON Pay・スターバックスカード・WAON・iD・QUICPayなどは other_emoney
+- payment_text: 支払方法の印字をそのまま（例「VISA ************1234」「JCB 末尾5678」「AEON Pay」「スターバックスカード」）。カード番号の下4桁が印字されていれば必ず含める。なければ空文字
 - category: 候補から最も適切なもの
 - items: 品目名(name)と税込金額(price)（最大20件）。genreには、その品物が何かを人に伝えるときのざっくりした一般的な呼び名（2〜6文字程度）を書く。ブランド名から品物の種類を考え、用途や効果ではなく品物そのものの種類を書く。食べ物は「パン」「アイス」「お菓子」「カップ麺」「惣菜」「野菜」のような種類で書く。商品名・ブランド名・容量・味は書かない。例：「伊右衛門 特茶 500ml」→お茶、「紅しゃけおにぎり」→おにぎり、「ボクサーパンツ」→下着、「週刊文春」→本、「アタック詰替」→洗剤、「エリエール」→ティッシュ、「パピコ」→アイス、「超熟 6枚」→パン、「バファリン」→薬
 - note: 画像がかすれて読めない・一部が写っていないなど、人が確認すべき問題があるときだけ短く書く。問題がなければ必ず空文字`;

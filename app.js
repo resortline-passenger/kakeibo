@@ -26,7 +26,14 @@ const DEFAULT_ACCOUNTS = [
   { id: 'a_paypay', name: 'PayPay残高', type: 'emoney', initial: 0 },
   { id: 'a_ppoint', name: 'PayPayポイント', type: 'emoney', initial: 0 },
   { id: 'a_suica', name: 'モバイルSuica', type: 'emoney', initial: 0 },
+  { id: 'a_aeonpay', name: 'イオンペイ', type: 'emoney', initial: 0, keys: 'AEON Pay, イオンペイ' },
+  { id: 'a_sbux', name: 'スターバックスカード', type: 'emoney', initial: 0, keys: 'スターバックスカード, Starbucks Card, スタバカード' },
   { id: 'a_card', name: 'クレジットカード', type: 'card', initial: 0 },
+];
+// 後から追加した電子マネー（既に使っている人にも1回だけ追加する）
+const WALLETS = [
+  { id: 'a_aeonpay', re: /イオンペイ|AEON ?Pay/i },
+  { id: 'a_sbux', re: /スターバックス|スタバ|Starbucks/i },
 ];
 const DEFAULT_CATS = {
   expense: ['食費', '外食', '日用品', '交通費', '住居', '水道光熱費', '通信費', '医療・健康', '衣服・美容', '趣味・娯楽', '交際費', '教育', '保険', '税金', '送金', '手数料', 'その他', '未分類'],
@@ -85,6 +92,54 @@ async function setupBanks() {
   await DB.setMeta('banksV1', true, 0);
   const left = generic.filter(id => acct(id));
   if (added || moved) toast(`銀行口座を三井住友・PayPay銀行・ゆうちょに分けました${moved ? `（取引${moved}件を振り分け）` : ''}${left.length ? `。「${acctName(left[0])}」の取引は銀行名が分からないため残しています` : ''}`);
+}
+async function setupWallets() {
+  if (await DB.getMeta('walletsV1', false)) return;
+  const add = WALLETS.filter(w => !S.accounts.some(a => a.id === w.id || w.re.test(a.name))).map(w => ({ ...DEFAULT_ACCOUNTS.find(a => a.id === w.id), updatedAt: Date.now() }));
+  if (add.length) {
+    const at = S.accounts.findIndex(a => a.type === 'card');
+    S.accounts.splice(at < 0 ? S.accounts.length : at, 0, ...add);
+    await DB.setMeta('accounts', S.accounts);
+    toast(`口座に「${add.map(a => a.name).join('」「')}」を追加しました`);
+  }
+  await DB.setMeta('walletsV1', true, 0);
+}
+// 口座の「見分け方」：カンマ区切り。4桁の数字はカード番号の下4桁、それ以外はレシート・明細での表記
+const compact = s => Parsers.nfkc(s || '').toLowerCase().replace(/[\s\-ー−ｰ‐・.]/g, '');
+const keysOf = a => String(a.keys || '').split(/[,、，]+/).map(k => k.trim()).filter(Boolean);
+// カード会社：銀行明細のカナ表記 → その会社のカード口座の名前
+const ISSUERS = [
+  { stmt: /ジエシビ|jcb/, name: /JCB|ジェーシービー/i },
+  { stmt: /ミツイスミトモカ|三井住友カ|smcc/, name: /三井住友カード|三井住友VISA|Olive|SMCC/i },
+  { stmt: /ラクテンカ|楽天カ/, name: /楽天/ },
+  { stmt: /イオンカ|イオンフイナンシヤル|イオンフィナンシャル/, name: /イオン|AEON/i },
+  { stmt: /セゾン|クレデイセゾン/, name: /セゾン|SAISON/i },
+  { stmt: /エポス/, name: /エポス|EPOS/i },
+  { stmt: /ビユカ|ビューカ/, name: /ビュー|VIEW/i },
+  { stmt: /オリコ|オリエントコ/, name: /オリコ|Orico/i },
+  { stmt: /アプラス/, name: /アプラス/ },
+  { stmt: /ニコス|nicos|ミツビシユ|三菱UFJニコス/i, name: /ニコス|NICOS|三菱UFJカード|MUFG/i },
+  { stmt: /アメツクス|アメックス|amex|アメリカンエキスプレス/, name: /アメックス|AMEX|American Express/i },
+  { stmt: /ダイナス|ダイナース/, name: /ダイナース|Diners/i },
+  { stmt: /dカ|ドコモ/, name: /dカード|ドコモ/i },
+  { stmt: /auペイカ|auPAYカ|auフイナンシヤル/i, name: /au ?PAY ?カード/i },
+];
+// 支払方法の印字（「VISA ****1234」「AEON Pay」など）から口座を特定する。types で口座の種類を絞る
+function acctFor(text, types = ['card', 'emoney']) {
+  const raw = Parsers.nfkc(text || ''), c = compact(text);
+  if (!c) return null;
+  const cands = S.accounts.filter(a => types.includes(a.type));
+  // 1) カード番号の下4桁（「****1234」「末尾1234」「下4桁1234」「XXXX-1234」）
+  const last4 = [...raw.matchAll(/(?:[*xX•●]{2,}[\s\-]*|末尾\s*|下4桁\s*:?\s*)(\d{4})(?!\d)/g)].map(m => m[1]);
+  if (last4.length) { const hit = cands.find(a => keysOf(a).some(k => /^\d{4}$/.test(k) && last4.includes(k))); if (hit) return hit.id; }
+  // 2) 登録した表記（「AEON Pay」「JCB」など）
+  const byKey = cands.filter(a => keysOf(a).some(k => !/^\d{4}$/.test(k) && c.includes(compact(k))));
+  if (byKey.length === 1) return byKey[0].id;
+  // 3) 銀行明細のカード会社名 → その会社のカード
+  for (const is of ISSUERS) if (is.stmt.test(c)) { const a = cands.find(x => x.type === 'card' && (is.name.test(x.name) || keysOf(x).some(k => is.name.test(k)))); if (a) return a.id; }
+  // 4) 口座名そのもの（「スターバックスカード」など）
+  const byName = cands.filter(a => compact(a.name).length >= 3 && c.includes(compact(a.name)));
+  return byName.length === 1 ? byName[0].id : byKey[0]?.id || null;
 }
 const acctName = id => acct(id)?.name ?? '(削除済み口座)';
 const firstOfType = (t, fallback) => (S.accounts.find(a => a.type === t) || acct(fallback) || S.accounts[0])?.id;
@@ -641,6 +696,7 @@ $('#list-q').addEventListener('input', renderers.list);
 $('#list-all-months').addEventListener('click', () => { $('#list-month').value = ''; renderers.list(); });
 $('#list-add-transfer').addEventListener('click', openTransfer);
 $('#list-add-cardpay').addEventListener('click', openCardPay);
+$('#list-add-charge').addEventListener('click', openCharge);
 $('#list-ts').addEventListener('click', e => {
   const b = e.target.closest('[data-tsf]'); if (!b) return;
   listTsFilter = listTsFilter === b.dataset.tsf ? '' : b.dataset.tsf; renderers.list();
@@ -847,6 +903,12 @@ $('#guest-share').addEventListener('click', () => navigator.share({ title: $('#g
 function openTransfer() {
   openEntry({ kind: 'transfer', date: today(), time: '', accountId: firstOfType('bank', 'a_bank'), toAccountId: acct('a_paypay') ? 'a_paypay' : firstOfType('emoney'), source: 'manual' }, { transferOnly: true });
 }
+// 電子マネーへのチャージ＝銀行・カード・現金などから電子マネーへの振替。前回チャージした組み合わせを最初に選ぶ
+const CHARGE = 'チャージ';
+function openCharge() {
+  const last = S.tx.filter(t => t.kind === 'transfer' && acct(t.toAccountId)?.type === 'emoney' && acct(t.accountId)).sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0))[0];
+  openEntry({ kind: 'transfer', date: today(), time: '', accountId: last?.accountId || firstOfType('bank', 'a_cash'), toAccountId: last?.toAccountId || firstOfType('emoney'), payee: CHARGE, source: 'manual' }, { transferOnly: true, charge: true });
+}
 // クレジットカードの引き落とし＝銀行口座からカードへの振替（カードの支出は利用時に計上済みなので、二重に支出にしない）
 const CARD_PAY = 'クレジットカード引き落とし';
 function openCardPay() {
@@ -856,9 +918,9 @@ function openCardPay() {
   const last = S.tx.filter(t => t.kind === 'transfer' && acct(t.toAccountId)?.type === 'card' && t.payee === CARD_PAY).sort((a, b) => b.date.localeCompare(a.date))[0];
   openEntry({ kind: 'transfer', date: today(), time: '', accountId: last?.accountId && acct(last.accountId) ? last.accountId : firstOfType('bank', 'a_cash'), toAccountId: last?.toAccountId && acct(last.toAccountId) ? last.toAccountId : card, payee: CARD_PAY, source: 'manual' }, { transferOnly: true, cardPay: true });
 }
-function openEntry(tx, { transferOnly = false, cardPay = false } = {}) {
+function openEntry(tx, { transferOnly = false, cardPay = false, charge = false } = {}) {
   const editing = !!tx?.id;
-  $('#entry-title').textContent = editing ? '取引を編集' : transferOnly ? '資金の振替を追加' : '取引を追加';
+  $('#entry-title').textContent = editing ? '取引を編集' : charge ? 'チャージを追加' : transferOnly ? '資金の振替を追加' : '取引を追加';
   const base = tx || { kind: 'expense', date: today(), accountId: 'a_cash', category: '未分類', source: 'manual' };
   const f = txForm(base, {
     submitLabel: editing ? '保存' : '登録', withFile: !transferOnly && (!editing || !tx.fileId),
@@ -874,7 +936,7 @@ function openEntry(tx, { transferOnly = false, cardPay = false } = {}) {
         t.fileId = await storeFile(file, buf, await sha256(buf));
       }
       await saveTx(t); refreshPayeeList();
-      toast(editing ? '保存しました' : cardPay ? `引き落としを登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : transferOnly ? `振替を登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : `登録しました：${yen(t.amount)}`);
+      toast(editing ? '保存しました' : charge ? `チャージを登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : cardPay ? `引き落としを登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : transferOnly ? `振替を登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : `登録しました：${yen(t.amount)}`);
       if (editing || transferOnly) { $('#list-month').value = t.date.slice(0, 7); show('list'); } else openEntry({ ...base, kind: t.kind, accountId: t.accountId, date: t.date, category: '未分類', source: 'manual' });
     },
   });
@@ -906,6 +968,17 @@ function openEntry(tx, { transferOnly = false, cardPay = false } = {}) {
     f.addEventListener('change', e => { if (e.target === to || e.target.name === 'date') upd(); });
     row.addEventListener('click', e => { if (e.target.classList.contains('use-due')) el('amount').value = due.toLocaleString('ja-JP'); });
     upd();
+  }
+  if (charge) {
+    const to = f.elements.toAccountId, from = f.elements.accountId;
+    [...to.options].forEach(o => { if (acct(o.value)?.type !== 'emoney') o.remove(); }); // チャージ先は電子マネーだけ
+    to.closest('.row').firstElementChild.textContent = 'チャージ先';
+    $('.lbl-acct', f).textContent = 'チャージ元';
+    // チャージ先を選び直したら、前回そこへチャージした元（銀行・カードなど）を選ぶ
+    to.addEventListener('change', () => {
+      const last = S.tx.filter(t => t.kind === 'transfer' && t.toAccountId === to.value && acct(t.accountId)).sort((a, b) => b.date.localeCompare(a.date))[0];
+      if (last) from.value = last.accountId;
+    });
   }
   if (editing || transferOnly) { $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-entry')); $$('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === 'list')); }
 }
@@ -975,6 +1048,20 @@ const PAY_ACCOUNT = {
   cash: () => 'a_cash', credit_card: () => firstOfType('card', 'a_cash'), paypay: () => (acct('a_paypay') ? 'a_paypay' : firstOfType('emoney')),
   suica: () => (acct('a_suica') ? 'a_suica' : firstOfType('emoney')), other_emoney: () => firstOfType('emoney', 'a_cash'), unknown: () => 'a_cash',
 };
+// 支払方法の印字（カードの下4桁・電子マネー名）で口座を特定。分からなければ支払方法の種類で決める
+function payAccount(r) {
+  const m = r.payment_method;
+  // AIが支払方法の種類を取り違えても（AEON Pay→クレジットなど）、印字の表記で口座を決める
+  if (m !== 'cash') { const id = acctFor(r.payment_text, ['card', 'emoney']); if (id) return id; }
+  return (PAY_ACCOUNT[m] || PAY_ACCOUNT.unknown)();
+}
+function payNote(r) {
+  if (r.payment_method !== 'credit_card') return '';
+  const cards = S.accounts.filter(a => a.type === 'card');
+  if (cards.length < 2) return '';
+  if (acctFor(r.payment_text, ['card', 'emoney'])) return '';
+  return `どのカードか特定できませんでした${r.payment_text ? `（印字：${r.payment_text}）` : ''}。口座を選んでください。「口座・照合」の「見分け方」にカード番号の下4桁を登録すると自動で選ばれます`;
+}
 const PAY_LABEL = { cash: '現金', credit_card: 'クレジットカード', paypay: 'PayPay', suica: 'Suica', other_emoney: '電子マネー', unknown: '不明' };
 const AIBox = {
   cards: new Map(), running: false, analyzing: new Set(), urls: new Map(),
@@ -1149,7 +1236,7 @@ const AIBox = {
     const items = (r.items || []).filter(i => i.name);
     const tx = {
       kind: 'expense', date: /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') ? r.date : today(), time: normTime(r.time), amount: r.total || '',
-      accountId: (PAY_ACCOUNT[r.payment_method] || PAY_ACCOUNT.unknown)(), category, payee,
+      accountId: payAccount(r), category, payee,
       memo: items.map(i => `${i.name} ${i.price}`).join(' / ').slice(0, 200),
       source: p.type === 'application/pdf' ? 'pdf' : 'receipt', items, aiModel: r.model,
     };
@@ -1160,9 +1247,9 @@ const AIBox = {
     const r = p.result || {};
     const el = document.createElement('div');
     el.className = 'panel qitem';
-    const warn = [!r.is_receipt && 'レシートではない可能性があります', !r.total && '合計金額を読み取れませんでした', this.dateWarn(r), r.note, p.dup].filter(Boolean);
+    const warn = [!r.is_receipt && 'レシートではない可能性があります', !r.total && '合計金額を読み取れませんでした', this.dateWarn(r), payNote(r), r.note, p.dup].filter(Boolean);
     el.innerHTML = `<div class="thumb"><button type="button" class="small secondary pview">🧾 レシートを表示</button></div>
-      <div><div class="status hint"><b>AI解析結果</b>${p.part ? `（1枚の写真に写った${esc(p.part.split('/')[1])}枚のうち${esc(p.part.split('/')[0])}枚目）` : ''}　支払方法：${PAY_LABEL[r.payment_method] || '不明'}
+      <div><div class="status hint"><b>AI解析結果</b>${p.part ? `（1枚の写真に写った${esc(p.part.split('/')[1])}枚のうち${esc(p.part.split('/')[0])}枚目）` : ''}　支払方法：${PAY_LABEL[r.payment_method] || '不明'}${r.payment_text ? `（${esc(r.payment_text)}）` : ''}
         ${warn.length ? `<br><span class="ng">⚠ ${warn.map(esc).join(' / ')}</span>` : '<br><span class="ok">内容を確認して登録してください</span>'}</div>
         <div class="formslot"></div>
         ${(r.items || []).length ? `<details><summary>品目（${r.items.length}件）</summary><table>${r.items.map(i => `<tr><td>${esc(i.name)}</td><td class="num">${yen(i.price)}</td></tr>`).join('')}</table></details>` : ''}
@@ -1482,11 +1569,15 @@ function bankBuild(acctId, rawRows) {
       return res;
     }
     // 5) 帳簿に無い入出金 → 内容から分類して登録候補にする
-    if (/PAY ?PAY|ペイペイ/i.test(desc)) {
+    const wallet = out && acctFor(desc, ['emoney']);
+    if (wallet && wallet !== PP) {
+      Object.assign(tx, { kind: 'transfer', accountId: A, toAccountId: wallet, payee: CHARGE });
+      res.note = `🔁 ${acctName(wallet)}へのチャージ（${acctName(A)} → ${acctName(wallet)}）`;
+    } else if (/PAY ?PAY|ペイペイ/i.test(desc)) {
       Object.assign(tx, out ? { kind: 'transfer', accountId: A, toAccountId: PP, payee: 'PayPayチャージ' } : { kind: 'transfer', accountId: PP, toAccountId: A, payee: 'PayPay出金' });
       res.note = '🔁 PayPayとの資金移動（PayPay履歴にはまだありません）';
-    } else if (out && isCardCo(desc)) {
-      const card = firstOfType('card');
+    } else if (out && (isCardCo(desc) || acctFor(desc, ['card']))) {
+      const card = acctFor(desc, ['card']) || firstOfType('card');
       Object.assign(tx, { kind: 'transfer', accountId: A, toAccountId: card, payee: CARD_PAY });
       res.note = `💳 カードの引き落とし（${acctName(A)} → ${acctName(card)}）`;
     } else if (out) {
@@ -1753,10 +1844,11 @@ renderers.accounts = () => {
           <td class="nowrap">${d ? '<button class="small secondary bal-init" title="この日の帳簿残高が記録と一致するように、口座の開始残高を直します">開始残高で合わせる</button> ' : ''}<button class="small secondary bal-del">削除</button></td></tr>`;
       }).join('')
     : '<tr><td class="muted">まだ記録はありません</td></tr>';
-  $('#acct-table').innerHTML = `<tr><th>口座名</th><th>種類</th><th class="num">開始残高</th><th class="num">現在残高</th><th>取引数</th><th></th></tr>` +
+  $('#acct-table').innerHTML = `<tr><th>口座名</th><th>種類</th><th title="レシートの支払方法や銀行明細でこの口座を見分ける手がかり。カンマ区切り">見分け方</th><th class="num">開始残高</th><th class="num">現在残高</th><th>取引数</th><th></th></tr>` +
     S.accounts.map(a => {
       const n = S.tx.filter(t => t.accountId === a.id || t.toAccountId === a.id).length;
       return `<tr data-id="${a.id}"><td><input class="nm" value="${esc(a.name)}"></td><td>${TYPE_LABEL[a.type] || a.type}</td>
+        <td>${['card', 'emoney'].includes(a.type) ? `<input class="keys" value="${esc(a.keys || '')}" placeholder="${a.type === 'card' ? '下4桁・表記（例：1234, JCB）' : '表記（例：AEON Pay）'}">` : ''}</td>
         <td class="num"><input class="ini amt" value="${a.initial}" inputmode="numeric"></td><td class="num">${yen(balanceOf(a.id))}</td><td>${n}</td>
         <td>${n ? '' : '<button class="small secondary delacct">削除</button>'}</td></tr>`;
     }).join('');
@@ -1815,6 +1907,7 @@ $('#acct-table').addEventListener('change', async e => {
   const a = acct(tr.dataset.id);
   if (e.target.classList.contains('nm')) a.name = e.target.value.trim() || a.name;
   if (e.target.classList.contains('ini')) { const v = Parsers.parseYen(e.target.value); if (v != null) a.initial = v; }
+  if (e.target.classList.contains('keys')) a.keys = e.target.value.trim();
   a.updatedAt = Date.now();
   await DB.setMeta('accounts', S.accounts); renderers.accounts();
 });
@@ -2067,6 +2160,7 @@ $('#sync-disconnect').addEventListener('click', async () => {
     await AIBox.migrate();
     await sealMigrate();
     await setupBanks();
+    await setupWallets();
     await fixPayPayBankSend();
     $('#dash-month').value = thisMonth();
     $('#list-month').value = thisMonth();
