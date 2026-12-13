@@ -25,6 +25,7 @@ const DEFAULT_ACCOUNTS = [
   { id: 'a_smbc', name: '三井住友銀行', type: 'bank', initial: 0 },
   { id: 'a_ppbank', name: 'PayPay銀行', type: 'bank', initial: 0 },
   { id: 'a_yucho', name: 'ゆうちょ銀行', type: 'bank', initial: 0 },
+  { id: 'a_nomura', name: '野村證券', type: 'invest', initial: 0, keys: 'ノムラシヨウケン, ノムラショウケン, 野村證券, 野村証券' },
   { id: 'a_paypay', name: 'PayPay残高', type: 'emoney', initial: 0 },
   { id: 'a_ppoint', name: 'PayPayポイント', type: 'emoney', initial: 0 },
   { id: 'a_suica', name: 'モバイルSuica', type: 'emoney', initial: 0 },
@@ -41,7 +42,7 @@ const DEFAULT_CATS = {
   expense: ['食費', '外食', '日用品', '交通費', '住居', '水道光熱費', '通信費', '医療・健康', '衣服・美容', '趣味・娯楽', '交際費', '教育', '保険', '税金', '送金', '手数料', 'その他', '未分類'],
   income: ['給与', '賞与', '副収入', '返金', 'ポイント', '受取', '利息', 'その他', '未分類'],
 };
-const TYPE_LABEL = { cash: '現金', bank: '銀行', emoney: '電子マネー', card: 'クレカ', other: 'その他' };
+const TYPE_LABEL = { cash: '現金', bank: '銀行', emoney: '電子マネー', invest: '証券', card: 'クレカ', other: 'その他' };
 
 async function load() {
   S.accounts = await DB.getMeta('accounts', null);
@@ -94,6 +95,27 @@ async function setupBanks() {
   await DB.setMeta('banksV1', true, 0);
   const left = generic.filter(id => acct(id));
   if (added || moved) toast(`銀行口座を三井住友・PayPay銀行・ゆうちょに分けました${moved ? `（取引${moved}件を振り分け）` : ''}${left.length ? `。「${acctName(left[0])}」の取引は銀行名が分からないため残しています` : ''}`);
+}
+// 証券口座（野村證券）を追加し、取り込み済みの銀行明細の「野村證券への振込」を支出から振替に直す（1回だけ）
+async function setupInvest() {
+  if (await DB.getMeta('investV1', false)) return;
+  let inv = S.accounts.find(a => a.type === 'invest' && /野村/.test(a.name)), added = false;
+  if (!inv) {
+    added = true;
+    inv = { ...DEFAULT_ACCOUNTS.find(a => a.id === 'a_nomura'), updatedAt: Date.now() };
+    const at = S.accounts.findIndex(a => a.type !== 'cash' && a.type !== 'bank');
+    S.accounts.splice(at < 0 ? S.accounts.length : at, 0, inv);
+    await DB.setMeta('accounts', S.accounts);
+  }
+  const list = S.tx.filter(t => t.source === 'bank' && (t.kind === 'expense' || t.kind === 'income') && acctFor(`${t.payee} ${t.memo}`, ['invest']) === inv.id);
+  for (const t of list) {
+    const out = t.kind === 'expense', bankId = t.accountId;
+    Object.assign(t, { kind: 'transfer', accountId: out ? bankId : inv.id, toAccountId: out ? inv.id : bankId, updatedAt: Date.now() });
+    delete t.category;
+  }
+  if (list.length) await DB.putMany('tx', list);
+  if (added || list.length) toast(`${added ? `口座に「${inv.name}」（証券）を追加しました。` : ''}${list.length ? `銀行明細の振込${list.length}件を証券口座への入出金（振替）に直しました` : ''}`);
+  await DB.setMeta('investV1', true, 0);
 }
 async function setupWallets() {
   if (await DB.getMeta('walletsV1', false)) return;
@@ -625,6 +647,42 @@ function srcTable(txs, { link = false } = {}) {
     + `<tr class="srctotal"><th>合計</th><th class="num">${tot.n}</th><th class="num">${v(tot.exp, 'exp')}</th><th class="num">${v(tot.inc, 'inc')}</th><th class="num">${v(tot.tr, 'muted')}</th></tr></table>`;
 }
 
+// ---------- 資産サマリー ----------
+// 種類ごとの残高。証券口座は「入金額（元本）＝帳簿の残高」と「評価額＝残高の記録で入れた時価」を分けて示す
+const ASSET_TYPES = ['cash', 'bank', 'emoney', 'invest', 'other', 'card'];
+function investInfo(a) {
+  const book = balanceOf(a.id), r = reconsOf(a.id).at(-1);
+  if (!r) return { book, value: null };
+  const after = book - balanceOf(a.id, r.date); // 評価額を記録した後の入出金
+  const value = r.actual + after, gain = r.actual - balanceOf(a.id, r.date);
+  return { book, value, gain, date: r.date, base: balanceOf(a.id, r.date) };
+}
+function assetSummary() {
+  let net = 0, hasValue = false;
+  const rows = ASSET_TYPES.map(type => {
+    const list = S.accounts.filter(a => (ASSET_TYPES.includes(a.type) ? a.type : 'other') === type);
+    if (!list.length) return '';
+    let sum = 0;
+    const lines = list.map(a => {
+      if (type === 'invest') {
+        const v = investInfo(a);
+        const amt = v.value ?? v.book; sum += amt; if (v.value != null) hasValue = true;
+        const pct = v.value != null && v.base > 0 ? ` (${v.gain >= 0 ? '+' : ''}${(v.gain / v.base * 100).toFixed(1)}%)` : '';
+        return `<tr class="asub"><td>${esc(a.name)}<div class="small muted">入金額（元本）${yen(v.book)}${v.value != null ? `　評価額 ${yen(v.value)}（${v.date.slice(5).replace('-', '/')}時点の記録から）` : '　評価額は未記録'}</div>
+          ${v.value != null ? `<div class="small ${v.gain >= 0 ? 'inc' : 'exp'}">評価損益 ${v.gain >= 0 ? '+' : ''}${yen(v.gain)}${pct}</div>` : ''}</td><td class="num">${yen(amt)}</td></tr>`;
+      }
+      const b = balanceOf(a.id); sum += b;
+      return `<tr class="asub"><td>${esc(a.name)}</td><td class="num ${b < 0 ? 'exp' : ''}">${yen(b)}</td></tr>`;
+    }).join('');
+    net += sum;
+    const label = type === 'card' ? 'クレジットカード（未払い）' : TYPE_LABEL[type];
+    return `<tr class="agroup"><th>${label}</th><th class="num ${sum < 0 ? 'exp' : ''}">${yen(sum)}</th></tr>${lines}`;
+  }).join('');
+  const html = `<table class="assets">${rows}<tr class="atotal"><th>純資産</th><th class="num">${yen(net)}</th></tr></table>
+    <p class="hint">証券口座の評価額は「口座・照合」の「日付を指定して残高を記録」で証券口座を選び、その日の評価額（時価）を入れてください。銀行から証券口座への入金は振替として元本に加わります。</p>`;
+  return { net, hasValue, html };
+}
+
 // ---------- ホーム ----------
 renderers.dashboard = () => {
   const m = $('#dash-month').value || thisMonth();
@@ -633,9 +691,10 @@ renderers.dashboard = () => {
   const exp = txs.filter(t => t.kind === 'expense' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
   const adj = txs.filter(isAdj).reduce((s, t) => s + (t.kind === 'income' ? t.amount : -t.amount), 0);
   const total = S.accounts.reduce((s, a) => s + balanceOf(a.id), 0);
+  const val = assetSummary();
   $('#dash-summary').innerHTML = [
     ['収入', yen(inc), 'inc'], ['支出', yen(exp), 'exp'], ['収支', yen(inc - exp), inc - exp >= 0 ? 'inc' : 'exp'],
-    ['純資産（全口座合計）', yen(total), ''], ['取引件数', txs.length + ' 件', ''],
+    [val.hasValue ? '純資産（証券は評価額）' : '純資産（全口座合計）', yen(val.net), ''], ['取引件数', txs.length + ' 件', ''],
   ].map(([l, v, c]) => `<div class="card"><div class="label">${l}</div><div class="value ${c}">${v}</div></div>`).join('');
 
   const alerts = [];
@@ -644,6 +703,7 @@ renderers.dashboard = () => {
   if (adj) alerts.push(`この月は残高調整（帳簿と実際の残高の差）が <b>${adj > 0 ? '+' : ''}${yen(adj)}</b> あります（支出・収入には含めていません。原因の取引が分かれば登録し、調整を削除してください）。`);
   for (const a of S.accounts) {
     const r = reconsOf(a.id).at(-1);
+    if (a.type === 'invest') continue; // 証券口座の差は評価損益（資産サマリーに表示）
     if (!r) alerts.push(`「${esc(a.name)}」はまだ残高照合していません。`);
     else if (r.actual !== r.book) alerts.push(`「${esc(a.name)}」の前回照合（${r.date}）で ${yen(r.actual - r.book)} のズレがありました。`);
   }
@@ -651,6 +711,7 @@ renderers.dashboard = () => {
     ? `<div class="alert warn">${alerts.join('<br>')}　<button class="link" data-goto="accounts">残高照合へ</button></div>`
     : '<div class="alert okbox">すべての口座が照合済みで、ズレはありません。</div>';
 
+  $('#dash-assets').innerHTML = val.html;
   $('#dash-accounts').innerHTML = `<table>${S.accounts.map(a => {
     const b = balanceOf(a.id);
     return `<tr><td>${esc(a.name)}<span class="badge">${TYPE_LABEL[a.type] || ''}</span></td><td class="num ${b < 0 ? 'exp' : ''}">${yen(b)}</td></tr>`;
@@ -1627,6 +1688,23 @@ function bankBuild(acctId, rawRows) {
       if (!hasRef(same, ext)) { same.refs = [...new Set([...(same.refs || []), ext])]; saveTx(same); } // 次回からはこの明細行を取り込み済みと判定
       return res;
     }
+    // 証券口座（野村證券など）への入金・からの出金は、口座間の振替
+    const inv = acctFor(desc, ['invest']);
+    if (inv) {
+      const it = S.tx.find(t => !used.has(t.id) && t.kind === 'transfer' && t.amount === r.amount && dayDiff(t.date, r.date) <= 3
+        && (out ? t.toAccountId === inv && t.accountId !== A : t.accountId === inv && t.toAccountId !== A));
+      if (it) {
+        used.add(it.id);
+        res.note = `🔁 登録済みの${acctName(inv)}との入出金（${stampLabel(it)}）。口座を「${acctName(out ? it.accountId : it.toAccountId)}」→「${acctName(A)}」に直します`;
+        Object.assign(tx, { kind: 'transfer', accountId: out ? A : inv, toAccountId: out ? inv : A });
+        tx._apply = async () => { if (out) it.accountId = A; else it.toAccountId = A; it.refs = [...new Set([...(it.refs || []), ext])]; await saveTx(it); };
+        return res;
+      }
+      Object.assign(tx, { kind: 'transfer', accountId: out ? A : inv, toAccountId: out ? inv : A, payee: out ? `${acctName(inv)}へ入金` : `${acctName(inv)}から出金` });
+      res.note = `📈 ${out ? `${acctName(inv)}への入金（${acctName(A)} → ${acctName(inv)}）` : `${acctName(inv)}からの出金（${acctName(inv)} → ${acctName(A)}）`}`;
+      if (r.flag) { res.note = `⚠ ${r.flag}　/　${res.note}`; res.uncheck = res.warn = true; }
+      return res;
+    }
     // 2) 電子マネー（PayPay・Suicaなど）との資金移動が、その履歴の取り込みで別の口座から登録済み → 口座をこの銀行に直す
     const wallet = acctFor(desc, ['emoney']) || (/PAY ?PAY|ペイペイ/i.test(desc) ? PP : null);
     if (wallet) {
@@ -1878,10 +1956,11 @@ renderers.accounts = () => {
   $('#recon-table').innerHTML = `<tr><th>口座</th><th class="num">帳簿残高</th><th>実際の残高</th><th class="num">差額</th><th>前回照合</th><th></th></tr>` +
     S.accounts.map(a => {
       const r = reconsOf(a.id).at(-1);
-      return `<tr data-id="${a.id}"><td>${esc(a.name)}</td><td class="num">${yen(balanceOf(a.id))}</td>
-        <td><input class="actual amt" inputmode="numeric" placeholder="実残高"></td><td class="num diff">—</td>
-        <td>${r ? `${r.date}　${r.actual === r.book ? '<span class="ok">一致</span>' : `<span class="ng">${yen(r.actual - r.book)}</span>`}` : '<span class="muted">未照合</span>'}</td>
-        <td style="white-space:nowrap"><button class="small rec" disabled>照合を記録</button> <button class="small secondary adj" disabled>差額を調整</button></td></tr>`;
+      const inv = a.type === 'invest';
+      return `<tr data-id="${a.id}"><td>${esc(a.name)}${inv ? '<div class="small muted">帳簿残高＝入金額（元本）</div>' : ''}</td><td class="num">${yen(balanceOf(a.id))}</td>
+        <td><input class="actual amt" inputmode="numeric" placeholder="${inv ? '評価額' : '実残高'}"></td><td class="num diff">—</td>
+        <td>${r ? `${r.date}　${inv ? `<span class="${r.actual >= r.book ? 'inc' : 'exp'}">評価損益 ${r.actual >= r.book ? '+' : ''}${yen(r.actual - r.book)}</span>` : r.actual === r.book ? '<span class="ok">一致</span>' : `<span class="ng">${yen(r.actual - r.book)}</span>`}` : '<span class="muted">未照合</span>'}</td>
+        <td style="white-space:nowrap"><button class="small rec" disabled>${inv ? '評価額を記録' : '照合を記録'}</button>${inv ? '' : ' <button class="small secondary adj" disabled>差額を調整</button>'}</td></tr>`;
     }).join('');
   // 日付を指定した残高の記録
   const bf = $('#bal-add');
@@ -1901,7 +1980,7 @@ renderers.accounts = () => {
     S.accounts.map(a => {
       const n = S.tx.filter(t => t.accountId === a.id || t.toAccountId === a.id).length;
       return `<tr data-id="${a.id}"><td><input class="nm" value="${esc(a.name)}"></td><td>${TYPE_LABEL[a.type] || a.type}</td>
-        <td>${['card', 'emoney', 'bank'].includes(a.type) ? `<input class="keys" value="${esc(a.keys || '')}" placeholder="${a.type === 'card' ? '下4桁・表記（例：1234, JCB）' : a.type === 'bank' ? 'デビットカードの下4桁' : '表記（例：AEON Pay）'}">` : ''}</td>
+        <td>${['card', 'emoney', 'bank', 'invest'].includes(a.type) ? `<input class="keys" value="${esc(a.keys || '')}" placeholder="${a.type === 'card' ? '下4桁・表記（例：1234, JCB）' : a.type === 'bank' ? 'デビットカードの下4桁' : a.type === 'invest' ? '明細での表記（例：ノムラシヨウケン）' : '表記（例：AEON Pay）'}">` : ''}</td>
         <td class="num"><input class="ini amt" value="${a.initial}" inputmode="numeric"></td><td class="num">${yen(balanceOf(a.id))}</td><td>${n}</td>
         <td>${n ? '' : '<button class="small secondary delacct">削除</button>'}</td></tr>`;
     }).join('');
@@ -1912,7 +1991,7 @@ $('#recon-table').addEventListener('input', e => {
   const book = balanceOf(tr.dataset.id);
   const d = v == null ? null : v - book;
   $('.diff', tr).innerHTML = d == null ? '—' : d === 0 ? '<span class="ok">0円 ✓</span>' : `<span class="ng">${d > 0 ? '+' : ''}${yen(d)}</span>`;
-  $('.rec', tr).disabled = v == null; $('.adj', tr).disabled = !d;
+  $('.rec', tr).disabled = v == null; if ($('.adj', tr)) $('.adj', tr).disabled = !d;
 });
 $('#recon-table').addEventListener('click', async e => {
   const tr = e.target.closest('tr[data-id]'); if (!tr || !e.target.matches('button')) return;
@@ -1925,7 +2004,7 @@ $('#recon-table').addEventListener('click', async e => {
   }
   (S.recons[id] ||= []).push({ date: today(), actual, book: e.target.classList.contains('adj') ? actual : book, at: Date.now() });
   await DB.setMeta('recons', S.recons);
-  toast(diff === 0 || e.target.classList.contains('adj') ? `「${a.name}」照合OK` : `「${a.name}」差額 ${yen(diff)} を記録しました`);
+  toast(a.type === 'invest' ? `「${a.name}」の評価額 ${yen(actual)} を記録しました（評価損益 ${diff >= 0 ? '+' : ''}${yen(diff)}）` : diff === 0 || e.target.classList.contains('adj') ? `「${a.name}」照合OK` : `「${a.name}」差額 ${yen(diff)} を記録しました`);
   renderers.accounts();
 });
 $('#bal-add').addEventListener('submit', async e => {
@@ -2214,6 +2293,7 @@ $('#sync-disconnect').addEventListener('click', async () => {
     await sealMigrate();
     await setupBanks();
     await setupWallets();
+    await setupInvest();
     await fixPayPayBankSend();
     await fixStmtNames();
     await dropStmtShots();

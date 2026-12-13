@@ -40,6 +40,7 @@
     </div>
     <div class="cards" id="dash-summary"></div>
     <div id="dash-alerts"></div>
+    <div class="panel"><h2>資産サマリー</h2><div class="tablewrap" id="dash-assets"></div></div>
     <div class="grid2">
       <div class="panel"><h2>口座残高</h2><div id="dash-accounts"></div></div>
       <div class="panel"><h2>カテゴリ別支出</h2><div id="dash-cats"></div></div>
@@ -169,7 +170,7 @@
         <input name="name" placeholder="口座名（例：楽天カード）" required>
         <select name="type">
           <option value="cash">現金</option><option value="bank">銀行</option>
-          <option value="emoney">電子マネー</option><option value="card">クレジットカード</option>
+          <option value="emoney">電子マネー</option><option value="invest">証券</option><option value="card">クレジットカード</option>
           <option value="other">その他</option>
         </select>
         <input name="initial" type="number" step="1" placeholder="開始残高" value="0">

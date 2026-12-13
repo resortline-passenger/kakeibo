@@ -224,3 +224,10 @@ form .row > * { min-width: 0; }
 details.srcsum { margin: 4px 0 8px; }
 details.srcsum > summary { cursor: pointer; font-size: 14px; color: #374151; }
 .srctable .srcsub td { background: #f9fafb; font-weight: 600; border-top: 1px dashed #d1d5db; }
+/* 資産サマリー */
+table.assets { width: 100%; }
+table.assets .agroup th { text-align: left; background: #f3f4f6; }
+table.assets .agroup th.num { text-align: right; }
+table.assets .asub td:first-child { padding-left: 1.5em; }
+table.assets .atotal th { border-top: 2px solid #d1d5db; font-size: 1.05em; }
+table.assets .atotal th.num { text-align: right; }
