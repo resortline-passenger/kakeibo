@@ -734,7 +734,7 @@ renderers.dashboard = () => {
   const alerts = [];
   const unc = S.tx.filter(t => t.category === '未分類').length;
   if (unc) alerts.push(`未分類の取引が <b>${unc}件</b> あります。<button class="link" data-goto="list-uncat">確認する</button>`);
-  if (adj) alerts.push(`${all ? '全期間で' : 'この月は'}残高調整（帳簿と実際の残高の差）が <b>${adj > 0 ? '+' : ''}${yen(adj)}</b> あります（支出・収入には含めていません。原因の取引が分かれば登録し、調整を削除してください）。`);
+  if (adj) alerts.push(`${all ? '全期間で' : 'この月は'}残高調整（帳簿と実際の残高の差）が <b>${adj > 0 ? '+' : ''}${yen(adj)}</b> あります（支出・収入には含めていません。原因の取引が分かれば登録し、調整を削除してください。調整は取引一覧の入力元で「照合（残高調整）」を選ぶと表示されます）。`);
   for (const a of S.accounts) {
     const r = reconsOf(a.id).at(-1);
     if (a.type === 'invest') continue; // 証券口座の差は評価損益（資産サマリーに表示）
@@ -789,7 +789,10 @@ renderers.list = () => {
   cSel.innerHTML = '<option value="">（すべて）</option><option value="__transfer">（振替）</option>' + cats.map(c => `<option ${c === cVal ? 'selected' : ''}>${esc(c)}</option>`).join('');
   cSel.value = cVal;
   const m = $('#list-month').value, q = $('#list-q').value.trim().toLowerCase();
+  // 残高調整は一覧に出さない（入力元「照合（残高調整）」かカテゴリ「残高調整」を選んだときだけ表示）
+  const showAdj = sVal === 'adjust' || cVal === ADJUST_CAT;
   const base = S.tx.filter(t =>
+    (showAdj || !isAdj(t)) &&
     (!m || t.date.startsWith(m)) &&
     (!aVal || t.accountId === aVal || t.toAccountId === aVal) &&
     (!cVal || (cVal === '__transfer' ? t.kind === 'transfer' : t.category === cVal)) &&
