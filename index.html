@@ -25,6 +25,7 @@
     <button data-view="receipt">レシート・PDF</button>
     <button data-view="paypay">PayPay</button>
     <button data-view="suica">Suica</button>
+    <button data-view="bank">銀行明細</button>
     <button data-view="transit">交通費</button>
     <button data-view="accounts">口座・照合</button>
     <button data-view="settings">設定</button>
@@ -116,6 +117,20 @@
   </section>
 
   <!-- 交通費 -->
+  <section id="view-bank" class="view">
+    <div class="panel">
+      <h2>銀行明細（スクリーンショット）</h2>
+      <p class="hint">銀行アプリの入出金明細の画面をスクショして入れてください。自宅PCのAIが1行ずつ読み取り、帳簿と照らし合わせて「登録済み」「口座間の資金移動」「カードの引き落とし」「帳簿に無い入出金（登録漏れ）」に分けます。残高のつながりで読み間違いも確かめます。スクショは外部のAIサービスには送られません。</p>
+      <div class="toolbar">
+        <label>口座 <select id="bank-acct"></select></label>
+        <label class="btn">スクショを選ぶ<input type="file" id="bank-file" accept="image/*" multiple hidden></label>
+        <label class="inline"><input type="checkbox" id="bank-bal" checked> 明細の残高も「口座・照合」に記録する</label>
+      </div>
+      <div id="bank-box"></div>
+    </div>
+    <div id="bank-preview"></div>
+  </section>
+
   <section id="view-transit" class="view">
     <div class="toolbar">
       <label>月 <input type="month" id="transit-month"></label>
