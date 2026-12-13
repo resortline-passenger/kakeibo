@@ -168,7 +168,8 @@ const Parsers = (() => {
     }
     // 一覧に載らないチャージ・物販の分：前の行の残高 − 運賃 と、この行の残高の差
     rows.forEach((r, i) => { r.gap = false; r.inferred = false; r.between = i ? r.balance - (rows[i - 1].balance + r.amount) : 0; });
-    return { rows: rows.filter(r => r.amount !== 0), gaps: 0, sheet: true };
+    // 「請求対象外」にチェックのある行は読み込まない
+    return { rows: rows.filter(r => r.amount !== 0 && !r.excluded), gaps: 0, sheet: true, excluded: rows.filter(r => r.excluded).length };
   }
 
   // ===== 銀行の入出金明細CSV =====

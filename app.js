@@ -1878,7 +1878,7 @@ $('#bank-acct').addEventListener('change', () => Bank.open());
 // ---------- Suica ----------
 function suicaRun(text, parsed) {
   const year = +$('#suica-year').value || new Date().getFullYear();
-  const { rows, gaps, sheet } = parsed || Parsers.parseSuicaSheet(text, year) || Parsers.parseSuica(text, year);
+  const { rows, gaps, sheet, excluded } = parsed || Parsers.parseSuicaSheet(text, year) || Parsers.parseSuica(text, year);
   const box = $('#suica-preview');
   if (!rows.length) { box.innerHTML = '<div class="alert warn">履歴を読み取れませんでした。「月日・種別・利用場所・残高・差額」の表をそのまま貼り付けてください。</div>'; return; }
   const SU = acct('a_suica') ? 'a_suica' : firstOfType('emoney');
@@ -1893,7 +1893,7 @@ function suicaRun(text, parsed) {
       : { kind: 'income', accountId: SU, category: '返金', payee: r.desc });
     else if (r.type === 'train' || r.type === 'bus') Object.assign(tx, {
       kind: 'expense', accountId: SU, category: '交通費',
-      payee: r.type === 'bus' ? 'バス' : '鉄道', transit: { from: r.from, to: r.to }, memo: [r.type === 'bus' ? r.desc : '', r.excluded ? '請求対象外' : ''].filter(Boolean).join(' / '),
+      payee: r.type === 'bus' ? 'バス' : '鉄道', transit: { from: r.from, to: r.to }, memo: r.type === 'bus' ? r.desc : '',
     });
     else Object.assign(tx, { kind: 'expense', accountId: SU, category: '未分類', payee: r.type === 'shop' ? 'Suica物販' : r.desc });
     return { tx, dup: ids.has(ext), warn: r.gap, r, type: TYPE[r.type] };
@@ -1901,7 +1901,7 @@ function suicaRun(text, parsed) {
   const last = rows.at(-1);
   const nBetween = rows.filter(r => r.between).length;
   const head = sheet
-    ? `<div class="alert">鉄道・バスの一覧なので、チャージや物販は含まれません${nBetween ? `（残高の差から、その間にチャージ・物販などが <b>${nBetween}回</b> あったとわかります。チャージは銀行明細の取り込みで、物販はレシートなどで記録されます）` : ''}。「請求対象外」にチェックのある行は、メモに「請求対象外」と付けて登録します。</div>`
+    ? `<div class="alert">鉄道・バスの一覧なので、チャージや物販は含まれません${nBetween ? `（残高の差から、その間にチャージ・物販などが <b>${nBetween}回</b> あったとわかります。チャージは銀行明細の取り込みで、物販はレシートなどで記録されます）` : ''}。${excluded ? `「請求対象外」にチェックのある <b>${excluded}行</b> は読み込んでいません。` : ''}</div>`
     : gaps
     ? `<div class="alert warn">残高が連続しない箇所が <b>${gaps}か所</b> あります（オレンジの行の直前）。履歴の抜けがないか確認し、抜けている期間の履歴も追加で貼り付けてください。</div>`
     : '<div class="alert okbox">残高はすべて連続しています（履歴の抜けなし）。</div>';
@@ -1909,7 +1909,7 @@ function suicaRun(text, parsed) {
   importTable($('.tbl', box), items, [
     { label: '日付', render: x => x.r.date },
     { label: '種別', render: x => x.type },
-    { label: '内容', render: x => (x.r.type === 'train' ? `${esc(x.r.from)} → ${esc(x.r.to)}` : esc(x.r.desc)) + (x.r.excluded ? ' <span class="badge">請求対象外</span>' : '') },
+    { label: '内容', render: x => x.r.type === 'train' ? `${esc(x.r.from)} → ${esc(x.r.to)}` : esc(x.r.desc) },
     { label: '差額', num: true, render: x => `<span class="${x.r.amount > 0 ? 'inc' : 'exp'}">${x.r.amount > 0 ? '+' : ''}${x.r.amount.toLocaleString()}</span>${x.r.inferred ? '<span class="badge">推定</span>' : ''}` },
     { label: '残高', num: true, render: x => yen(x.r.balance) },
   ], () => {
