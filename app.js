@@ -1594,6 +1594,25 @@ function stmtCheck(rows) {
   return out;
 }
 const dayDiff = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
+// 明細の摘要の読み替え：分かりにくい表記を、何の支払いか分かる名前とカテゴリにする（元の表記はメモに残す）
+const STMT_NAMES = [
+  { re: /JR\s*EAST\s*VIEW\s*PLAZA/i, payee: 'えきねっと（JR東日本）', category: '交通費' },
+];
+const stmtName = desc => STMT_NAMES.find(x => x.re.test(Parsers.nfkc(String(desc || '').replace(/^\s*V\d+\s*/, ''))));
+// 取り込み済みの銀行明細の取引にも読み替えを当てる（1回だけ）
+async function fixStmtNames() {
+  if (await DB.getMeta('stmtNamesV1', false)) return;
+  const list = [];
+  for (const t of S.tx) {
+    const n = t.source === 'bank' && stmtName(t.payee); if (!n) continue;
+    t.memo = [`明細：${t.payee}`, t.memo].filter(Boolean).join(' / ');
+    t.payee = n.payee;
+    if (t.kind === 'expense' && (!t.category || t.category === '未分類')) t.category = n.category;
+    t.updatedAt = Date.now(); list.push(t);
+  }
+  if (list.length) { await DB.putMany('tx', list); toast(`銀行明細の取引${list.length}件の名前を「えきねっと」などに直しました`); }
+  await DB.setMeta('stmtNamesV1', true, 0);
+}
 function bankBuild(acctId, rawRows) {
   const A = acctId, ids = extIds(), used = new Set();
   const PP = acct('a_paypay') ? 'a_paypay' : firstOfType('emoney');
@@ -1602,14 +1621,27 @@ function bankBuild(acctId, rawRows) {
   return rows.map((r, i) => {
     const out = r.direction === 'out', desc = nk(r.description);
     const ext = `bank:${A}:${r.date}:${r.time}:${r.direction}:${r.amount}:${r.balance ?? desc}`;
-    const tx = { date: r.date, time: r.time, amount: r.amount, source: 'bank', extId: ext, payee: desc, memo: `${acctName(A)}の明細${r.balance != null ? `（残高 ${yen(r.balance)}）` : ''}` };
+    const alias = stmtName(desc);
+    const tx = { date: r.date, time: r.time, amount: r.amount, source: 'bank', extId: ext, payee: alias?.payee || desc, memo: [alias ? `明細：${desc}` : '', `${acctName(A)}の明細${r.balance != null ? `（残高 ${yen(r.balance)}）` : ''}`].filter(Boolean).join(' / ') };
     const res = { tx, r, dup: ids.has(ext), note: '', warn: !!r.flag };
     if (res.dup) { res.note = '取り込み済み'; return res; }
     // 1) 帳簿にこの口座の同じ入出金がある → 登録済み
     const touches = t => out ? ((t.kind === 'expense' || t.kind === 'transfer') && t.accountId === A) : ((t.kind === 'income' && t.accountId === A) || (t.kind === 'transfer' && t.toAccountId === A));
     // 支払い：レシートなどで先に登録した分は、明細に数日遅れて載っても同じ支払い（デビット）。店名が似ているものを優先
-    const nearOut = t => out && t.kind === 'expense' && t.source !== 'bank' ? debitNear(t.date, r.date) : near(t, r);
-    const rank = (a, b) => (nameSim(b.payee, desc) - nameSim(a.payee, desc)) || (dayDiff(a.date, r.date) - dayDiff(b.date, r.date));
+    // 同じ口座の明細から取り込んだ取引は、同じ日・同じ利用番号（V123456）・同じ残高のときだけ同じ行（同額の別の支払いと取り違えない）
+    const vnum = x => (Parsers.nfkc(String(x || '')).match(/V\d{5,}/) || [])[0] || '';
+    const balIn = x => (String(x || '').match(/残高 ¥([\d,]+)/) || [])[1]?.replace(/,/g, '');
+    const sameStmtRow = t => {
+      if (t.date !== r.date) return false;
+      const tv = vnum(`${t.payee} ${t.memo}`), rv = vnum(desc), tb = balIn(t.memo);
+      if (tv && rv && tv !== rv) return false;
+      if (tb != null && r.balance != null && +tb !== r.balance) return false;
+      return true;
+    };
+    const nearOut = t => t.source === 'bank' && t.accountId === A ? sameStmtRow(t)
+      : out && t.kind === 'expense' && t.source !== 'bank' ? debitNear(t.date, r.date) : near(t, r);
+    const sim = t => nameSim(t.payee, desc) || (alias && nameSim(t.payee, alias.payee));
+    const rank = (a, b) => (sim(b) - sim(a)) || (dayDiff(a.date, r.date) - dayDiff(b.date, r.date));
     const same = S.tx.filter(t => !used.has(t.id) && !isAdj(t) && t.amount === r.amount && touches(t) && nearOut(t)).sort(rank)[0];
     if (same) {
       used.add(same.id); res.dup = true;
@@ -1666,14 +1698,14 @@ function bankBuild(acctId, rawRows) {
       Object.assign(tx, { kind: 'transfer', accountId: A, toAccountId: card, payee: CARD_PAY });
       res.note = `💳 カードの引き落とし（${acctName(A)} → ${acctName(card)}）`;
     } else if (out) {
-      Object.assign(tx, { kind: 'expense', accountId: A, category: /^振込|フリコミ/.test(desc) ? (S.cats.expense.includes('送金') ? '送金' : '未分類') : guessCategory(desc.replace(/\s/g, '')) });
+      Object.assign(tx, { kind: 'expense', accountId: A, category: alias?.category || (/^振込|フリコミ/.test(desc) ? (S.cats.expense.includes('送金') ? '送金' : '未分類') : guessCategory(desc.replace(/\s/g, ''))) });
       res.note = /^振込|フリコミ/.test(desc) ? '⚠ 帳簿に無い振込。自分の別口座への移動なら、その口座の明細も取り込むと振替にまとまります' : '⚠ 帳簿に無い支払い（登録漏れ）';
       res.warn = true;
     } else {
       const refund = rows.some(x => x !== r && x.direction === 'out' && x.amount === r.amount && dayDiff(x.date, r.date) <= 7 && nk(x.description).replace(/^V\d+\s*/, '') === desc.replace(/^V\d+\s*/, ''));
       const cat = refund ? '返金' : /利息|リソク/.test(desc) ? '利息' : /^振込|フリコミ/.test(desc) ? '受取' : '未分類';
       Object.assign(tx, { kind: 'income', accountId: A, category: S.cats.income.includes(cat) ? cat : '未分類' });
-      res.note = refund ? '↩ 同じ内容・金額の支払いの返金' : '⚠ 帳簿に無い入金';
+      res.note = refund ? `↩ 同じ内容・金額の支払いの返金${alias ? `（${alias.payee}の払い戻し）` : ''}` : '⚠ 帳簿に無い入金';
       res.warn = !refund;
     }
     if (r.flag) { res.note = `⚠ ${r.flag}　/　${res.note}`; res.uncheck = res.warn = true; } // 読み違いの疑いがある行は最初はチェックしない
@@ -2247,6 +2279,7 @@ $('#sync-disconnect').addEventListener('click', async () => {
     await setupBanks();
     await setupWallets();
     await fixPayPayBankSend();
+    await fixStmtNames();
     $('#dash-month').value = thisMonth();
     $('#list-month').value = thisMonth();
     refreshPayeeList();
