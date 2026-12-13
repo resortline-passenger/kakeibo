@@ -77,8 +77,12 @@ const SyncCore = (() => {
     for (const src of [L.recons || {}, R.recons || {}]) {
       for (const [id, list] of Object.entries(src)) {
         const cur = (recons[id] ||= []);
-        const seen = new Set(cur.map(r => r.at));
-        cur.push(...list.filter(r => !seen.has(r.at)));
+        const byAt = new Map(cur.map(r => [r.at, r]));
+        for (const r of list) {
+          const m = byAt.get(r.at);
+          if (!m) { const c = { ...r }; cur.push(c); byAt.set(r.at, c); }
+          else if (r.del && !m.del) m.del = true; // どちらかで削除した記録は削除
+        }
       }
     }
     Object.values(recons).forEach(l => l.sort((a, b) => a.at - b.at));

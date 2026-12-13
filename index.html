@@ -134,6 +134,17 @@
       <div class="tablewrap"><table id="recon-table"></table></div>
     </div>
     <div class="panel">
+      <h2>日付を指定して残高を記録</h2>
+      <p class="hint">「◯月◯日時点で、この口座に◯円あった」を記録します。通帳・銀行アプリ・カード明細の残高を入れると、その日の終わりの帳簿残高と比べて、取引の漏れがないか確認できます（クレジットカードの未払い額はマイナスで入力）。</p>
+      <form id="bal-add" class="toolbar">
+        <label>日付 <input type="date" name="date" required></label>
+        <label>口座 <select name="acct"></select></label>
+        <label>残高（円） <input name="actual" inputmode="numeric" class="amt" placeholder="例：250,000" required></label>
+        <button>記録</button>
+      </form>
+      <div class="tablewrap"><table id="bal-table"></table></div>
+    </div>
+    <div class="panel">
       <h2>口座の管理</h2>
       <div class="tablewrap"><table id="acct-table"></table></div>
       <form id="acct-add" class="toolbar">

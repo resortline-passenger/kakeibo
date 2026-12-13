@@ -43,6 +43,8 @@ async function load() {
   S.tx = await DB.all('tx');
 }
 const acct = id => S.accounts.find(a => a.id === id);
+// 残高の記録（照合）：削除したものを除き、日付の古い順
+const reconsOf = id => (S.recons[id] || []).filter(r => !r.del).sort((a, b) => a.date.localeCompare(b.date) || a.at - b.at);
 // 銀行口座：明細の文字（取引先・取引方法など）から、どの銀行かを見分ける
 const BANKS = [
   { id: 'a_smbc', name: '三井住友銀行', re: /三井住友|SMBC/i },
@@ -537,7 +539,7 @@ renderers.dashboard = () => {
   if (unc) alerts.push(`未分類の取引が <b>${unc}件</b> あります。<button class="link" data-goto="list-uncat">確認する</button>`);
   if (adj) alerts.push(`この月は残高調整（使途不明金）が <b>${yen(adj)}</b> あります。`);
   for (const a of S.accounts) {
-    const r = (S.recons[a.id] || []).at(-1);
+    const r = reconsOf(a.id).at(-1);
     if (!r) alerts.push(`「${esc(a.name)}」はまだ残高照合していません。`);
     else if (r.actual !== r.book) alerts.push(`「${esc(a.name)}」の前回照合（${r.date}）で ${yen(r.actual - r.book)} のズレがありました。`);
   }
@@ -1478,12 +1480,26 @@ $('#transit-export').addEventListener('click', () => {
 renderers.accounts = () => {
   $('#recon-table').innerHTML = `<tr><th>口座</th><th class="num">帳簿残高</th><th>実際の残高</th><th class="num">差額</th><th>前回照合</th><th></th></tr>` +
     S.accounts.map(a => {
-      const r = (S.recons[a.id] || []).at(-1);
+      const r = reconsOf(a.id).at(-1);
       return `<tr data-id="${a.id}"><td>${esc(a.name)}</td><td class="num">${yen(balanceOf(a.id))}</td>
         <td><input class="actual amt" inputmode="numeric" placeholder="実残高"></td><td class="num diff">—</td>
         <td>${r ? `${r.date}　${r.actual === r.book ? '<span class="ok">一致</span>' : `<span class="ng">${yen(r.actual - r.book)}</span>`}` : '<span class="muted">未照合</span>'}</td>
         <td style="white-space:nowrap"><button class="small rec" disabled>照合を記録</button> <button class="small secondary adj" disabled>差額を調整</button></td></tr>`;
     }).join('');
+  // 日付を指定した残高の記録
+  const bf = $('#bal-add');
+  if (!bf.date.value) bf.date.value = today();
+  bf.acct.innerHTML = acctOptions(bf.acct.value || S.accounts[0]?.id);
+  const recs = S.accounts.flatMap(a => reconsOf(a.id).map(r => ({ ...r, id: a.id })))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.at - a.at);
+  $('#bal-table').innerHTML = recs.length
+    ? `<tr><th>日付</th><th>口座</th><th class="num">記録した残高</th><th class="num">その日の帳簿残高</th><th class="num">差額</th><th></th></tr>` + recs.map(r => {
+        const book = balanceOf(r.id, r.date), d = r.actual - book;
+        return `<tr data-id="${r.id}" data-at="${r.at}"><td class="nowrap">${r.date}</td><td>${esc(acctName(r.id))}</td><td class="num">${yen(r.actual)}</td><td class="num">${yen(book)}</td>
+          <td class="num">${d === 0 ? '<span class="ok">一致 ✓</span>' : `<span class="ng">${d > 0 ? '+' : ''}${yen(d)}</span>`}</td>
+          <td class="nowrap">${d ? '<button class="small secondary bal-init" title="この日の帳簿残高が記録と一致するように、口座の開始残高を直します">開始残高で合わせる</button> ' : ''}<button class="small secondary bal-del">削除</button></td></tr>`;
+      }).join('')
+    : '<tr><td class="muted">まだ記録はありません</td></tr>';
   $('#acct-table').innerHTML = `<tr><th>口座名</th><th>種類</th><th class="num">開始残高</th><th class="num">現在残高</th><th>取引数</th><th></th></tr>` +
     S.accounts.map(a => {
       const n = S.tx.filter(t => t.accountId === a.id || t.toAccountId === a.id).length;
@@ -1512,6 +1528,33 @@ $('#recon-table').addEventListener('click', async e => {
   (S.recons[id] ||= []).push({ date: today(), actual, book: e.target.classList.contains('adj') ? actual : book, at: Date.now() });
   await DB.setMeta('recons', S.recons);
   toast(diff === 0 || e.target.classList.contains('adj') ? `「${a.name}」照合OK` : `「${a.name}」差額 ${yen(diff)} を記録しました`);
+  renderers.accounts();
+});
+$('#bal-add').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target, id = f.acct.value, date = f.date.value;
+  const actual = Parsers.parseYen(f.actual.value);
+  if (actual == null || !date || !acct(id)) return toast('日付・口座・残高を入力してください');
+  const book = balanceOf(id, date), d = actual - book;
+  (S.recons[id] ||= []).push({ date, actual, book, at: Date.now() });
+  await DB.setMeta('recons', S.recons);
+  f.actual.value = '';
+  toast(`${date.slice(5).replace('-', '/')}時点の「${acctName(id)}」${yen(actual)} を記録しました${d ? `（帳簿との差額 ${d > 0 ? '+' : ''}${yen(d)}）` : '（帳簿と一致）'}`);
+  renderers.accounts();
+});
+$('#bal-table').addEventListener('click', async e => {
+  const tr = e.target.closest('tr[data-at]'); if (!tr) return;
+  const id = tr.dataset.id, at = +tr.dataset.at, r = (S.recons[id] || []).find(x => x.at === at); if (!r) return;
+  if (e.target.classList.contains('bal-del')) {
+    if (!confirm(`${r.date} の「${acctName(id)}」${yen(r.actual)} の記録を削除しますか？`)) return;
+    r.del = true; // 同期しても復活しないよう、削除の印を付ける
+  } else if (e.target.classList.contains('bal-init')) {
+    const a = acct(id), d = r.actual - balanceOf(id, r.date);
+    if (!confirm(`「${a.name}」の開始残高を ${yen(a.initial)} → ${yen(a.initial + d)} に直し、${r.date} の帳簿残高を ${yen(r.actual)} に合わせます。\nすべての日付の残高が ${d > 0 ? '+' : ''}${yen(d)} ずれます。この記録より前の取引を登録していない場合に使ってください。続けますか？`)) return;
+    a.initial += d; a.updatedAt = Date.now();
+    await DB.setMeta('accounts', S.accounts);
+  } else return;
+  await DB.setMeta('recons', S.recons);
   renderers.accounts();
 });
 $('#acct-table').addEventListener('change', async e => {
