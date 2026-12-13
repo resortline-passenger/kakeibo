@@ -139,6 +139,25 @@
       <div class="tablewrap"><table id="suica-hist"></table></div>
     </div>
     <div class="panel">
+      <h2>えきねっと（Gmailから自動で取り込み）</h2>
+      <p class="hint">えきねっとの「申込完了」「変更完了」「払戻完了」のメールを、Googleの自動実行（Apps Script）で「えきねっと購入履歴」というスプレッドシートにまとめ、アプリを開いたとき・同期のたびに自動で帳簿に登録します。購入は「えきねっと（JR東日本）」の交通費（日付は購入日、乗車日・区間・列車はメモと区間に入ります）、変更は同じ予約の内容と金額を更新、払戻は「払い戻し」の収入です。支払いはメールのカードの下4桁（「口座・照合」の見分け方）で口座を決めます。</p>
+      <details class="small"><summary>最初の設定（1回だけ）</summary>
+        <ol>
+          <li>えきねっとのメールが届くGoogleアカウントで <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a> を開き「新しいプロジェクト」</li>
+          <li>下の「スクリプトをコピー」を押し、最初からある文字をすべて消して貼り付け、保存</li>
+          <li>上の関数の選択で「setup」を選んで「実行」し、許可の画面で許可（1時間ごとに自動で動くようになります）</li>
+          <li>マイ会計簿で使っているGoogleアカウントが別なら、Googleドライブにできた「えきねっと購入履歴」をそのアカウントに閲覧者として共有</li>
+          <li>ここで「今すぐ取り込む」を1回押す（以後はアプリを開くたびに自動）</li>
+        </ol>
+      </details>
+      <div class="toolbar">
+        <label>スプレッドシート <input id="eki-sheet" style="width:16em" placeholder="えきねっと購入履歴"></label>
+        <button id="eki-run">今すぐ取り込む</button>
+        <button id="eki-copy" class="secondary">スクリプトをコピー</button>
+      </div>
+      <div id="eki-status" class="small muted"></div>
+    </div>
+    <div class="panel">
       <h2>モバイルSuica 利用履歴の取り込み</h2>
       <p class="hint">モバイルSuica会員メニュー（またはSuicaアプリ）の「SF（電子マネー）利用履歴」の表をコピーして貼り付けるか、CSVファイルを選ぶか、下のGoogleドライブのスプレッドシートから読み取ってください。残高の連続性をチェックして、履歴の抜けを検出します。</p>
       <div class="toolbar">

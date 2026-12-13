@@ -172,6 +172,25 @@ const Parsers = (() => {
     return { rows: rows.filter(r => r.amount !== 0 && !r.excluded), gaps: 0, sheet: true, excluded: rows.filter(r => r.excluded).length };
   }
 
+  // ===== えきねっとのメールをまとめた表（tools/ekinet-to-sheet.gs が作るスプレッドシート）=====
+  function parseEkinetSheet(text) {
+    const t = String(text || '').replace(/^\uFEFF/, '');
+    const table = csv(t);
+    const hi = table.findIndex(r => r.includes('予約番号') && r.includes('メールID'));
+    if (hi < 0) return null;
+    const H = table[hi].map(c => c.trim());
+    return table.slice(hi + 1).map(r => Object.fromEntries(H.map((h, i) => [h, String(r[i] ?? '').trim()])))
+      .filter(r => r['メールID'] && /^(申込|変更|払戻)$/.test(r['種別']) && /^\d{4}-\d{2}-\d{2}/.test(r['受信日時']))
+      .map(r => ({
+        mail: r['メールID'], at: r['受信日時'].slice(0, 16), kind: r['種別'], rsv: r['予約番号'], ride: r['乗車日'],
+        from: nfkc(r['出発駅']), dep: r['出発時刻'], to: nfkc(r['到着駅']), arr: r['到着時刻'],
+        train: nfkc(r['列車']).replace(/\s+/g, ' '), seat: nfkc(r['設備']), disc: nfkc(r['割引']),
+        amount: parseYen(r['金額']) ?? 0, fee: parseYen(r['払戻手数料']) ?? 0,
+        brand: nfkc(r['ブランド']), last4: r['カード下4桁'], pay: r['支払方法'],
+      }))
+      .sort((a, b) => a.at.localeCompare(b.at));
+  }
+
   // ===== 銀行の入出金明細CSV =====
   // 三井住友銀行：年月日,お引出し,お預入れ,お取り扱い内容,残高,メモ,ラベル（新しい順）
   // PayPay銀行：操作日(年),操作日(月),操作日(日),操作時刻(時),操作時刻(分),操作時刻(秒),取引順番号,摘要,お支払金額,お預り金額,残高,メモ
@@ -278,5 +297,5 @@ const Parsers = (() => {
     return { bank, rows };
   }
 
-  return { nfkc, parseYen, decode, csv, parsePayPay, parseSuica, parseSuicaSheet, parseBank, parseBankPdf };
+  return { nfkc, parseYen, decode, csv, parsePayPay, parseSuica, parseSuicaSheet, parseEkinetSheet, parseBank, parseBankPdf };
 })();

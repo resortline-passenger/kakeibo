@@ -7,7 +7,7 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const thisMonth = () => today().slice(0, 7);
 const KIND = { expense: '支出', income: '収入', transfer: '振替' };
-const SOURCE = { manual: '手入力', receipt: 'レシート', pdf: 'PDF', paypay: 'PayPay', suica: 'Suica', bank: '銀行明細', adjust: '照合' };
+const SOURCE = { manual: '手入力', receipt: 'レシート', pdf: 'PDF', paypay: 'PayPay', suica: 'Suica', ekinet: 'えきねっと', bank: '銀行明細', adjust: '照合' };
 const ADJUST_CAT = '残高調整';
 // 残高調整は帳簿と実際の残高の差を合わせるだけの記録。支出・収入の集計や請求には含めない（口座残高には反映する）
 const isAdj = t => t.source === 'adjust' || t.category === ADJUST_CAT;
@@ -1988,7 +1988,113 @@ $('#suica-sheet-read').addEventListener('click', () => {
   }
   suicaSheetRead();
 });
+// ---------- えきねっと（メールをまとめたスプレッドシートから自動で取り込み）----------
+const EKI_KEY = 'kakeibo-ekinet', EKI_SHEET_DEFAULT = 'えきねっと購入履歴', EKI_PAYEE = 'えきねっと（JR東日本）';
+const ekiCfg = () => { try { return { sheet: EKI_SHEET_DEFAULT, auto: false, ...(JSON.parse(localStorage.getItem(EKI_KEY)) || {}) }; } catch { return { sheet: EKI_SHEET_DEFAULT, auto: false }; } };
+const ekiSetCfg = c => localStorage.setItem(EKI_KEY, JSON.stringify({ ...ekiCfg(), ...c }));
+const ekiMemo = r => [r.ride ? `乗車 ${+r.ride.slice(5, 7)}/${+r.ride.slice(8, 10)}` : '', r.from || r.to ? `${r.from}${r.dep ? ' ' + r.dep : ''}→${r.to}${r.arr ? ' ' + r.arr : ''}` : '',
+  r.train, [r.seat, r.disc].filter(Boolean).join('・'), r.rsv ? `予約番号${r.rsv}` : ''].filter(Boolean).join(' ');
+// メールのカード（ブランド・下4桁）から口座を決める。見つからなければ最初のクレジットカード
+const ekiAcct = r => (r.last4 && acctFor(`末尾${r.last4}`, ['card', 'bank'])) || acctFor(r.brand, ['card']) || firstOfType('card', 'a_cash');
+// 表の行 → 帳簿の変更（まだ保存しない）
+function ekinetBuild(rows) {
+  const done = extIds(), saves = new Map(), out = { add: 0, upd: 0, refund: 0, link: 0, skip: 0 };
+  const open = new Map(); // 予約番号 → いま有効な購入の取引（払戻で閉じる）
+  for (const t of [...S.tx].filter(t => t.ekiRsv && !t.ekiClosed).sort((a, b) => a.date.localeCompare(b.date))) open.set(t.ekiRsv, t);
+  const save = t => saves.set(t.id || t, t);
+  const cat = c => S.cats.income.includes(c) ? c : '未分類';
+  const mark = (t, r) => { t.refs = [...new Set([...(t.refs || []), `ekinet:${r.mail}`])]; };
+  const buy = (r, note) => {
+    const accountId = ekiAcct(r), date = r.at.slice(0, 10), time = r.at.slice(11, 16);
+    // デビット払い（銀行口座）で、銀行明細から先に登録済みなら、それに区間・列車を付け足す
+    const bank = acct(accountId)?.type === 'bank' && S.tx.find(t => t.kind === 'expense' && t.accountId === accountId && t.amount === r.amount && !t.ekiRsv
+      && t.source === 'bank' && debitNear(date, t.date) && nameSim(t.payee, EKI_PAYEE));
+    if (bank) {
+      Object.assign(bank, { ekiRsv: r.rsv, transit: { from: r.from, to: r.to }, memo: [bank.memo, ekiMemo(r)].filter(Boolean).join(' / ') });
+      mark(bank, r); save(bank); out.link++; return bank;
+    }
+    const tx = { kind: 'expense', date, time, amount: r.amount, accountId, category: '交通費', payee: EKI_PAYEE, transit: { from: r.from, to: r.to },
+      memo: [ekiMemo(r), note].filter(Boolean).join(' '), source: 'ekinet', extId: `ekinet:${r.mail}`, ekiRsv: r.rsv };
+    save(tx); out.add++; return tx;
+  };
+  for (const r of rows) {
+    if (done.has(`ekinet:${r.mail}`)) continue;
+    const cur = open.get(r.rsv);
+    if (r.kind === '申込') { if (r.amount > 0) open.set(r.rsv, buy(r)); else out.skip++; }
+    else if (r.kind === '変更') {
+      if (!cur) { if (r.amount > 0) open.set(r.rsv, buy(r, '（変更。元の申込は取り込み前）')); else out.skip++; continue; }
+      const before = cur.amount, diff = r.amount - before;
+      Object.assign(cur, { transit: { from: r.from, to: r.to } });
+      if (cur.source === 'ekinet') {
+        // えきねっとから登録した購入は、変更後の内容・金額に書き換える
+        cur.memo = [ekiMemo(r), diff ? `（変更 ${yen(before)}→${yen(r.amount)}）` : ''].filter(Boolean).join(' ');
+        if (r.amount > 0) cur.amount = r.amount;
+        mark(cur, r); save(cur); out.upd++;
+      } else {
+        // 銀行明細の取引は金額を変えず、差額を別に記録する
+        cur.memo = [String(cur.memo || '').replace(/乗車 [\s\S]*$/, '').trim(), ekiMemo(r)].filter(Boolean).join(' / ');
+        mark(cur, r); save(cur); out.upd++;
+        if (diff) save({ kind: diff > 0 ? 'expense' : 'income', date: r.at.slice(0, 10), time: r.at.slice(11, 16), amount: Math.abs(diff), accountId: cur.accountId,
+          category: diff > 0 ? '交通費' : cat('返金'), payee: `${EKI_PAYEE}（変更の差額）`, memo: ekiMemo(r), source: 'ekinet', extId: `ekinet:${r.mail}:diff`, ekiRsv: r.rsv });
+      }
+    } else if (r.kind === '払戻') {
+      if (cur) { cur.ekiClosed = true; mark(cur, r); save(cur); open.delete(r.rsv); }
+      if (r.amount > 0) {
+        save({ kind: 'income', date: r.at.slice(0, 10), time: r.at.slice(11, 16), amount: r.amount, accountId: cur?.accountId || ekiAcct(r), category: cat('返金'),
+          payee: `${EKI_PAYEE}の払い戻し`, memo: [ekiMemo(r), r.fee ? `払戻手数料 ${yen(r.fee)}` : ''].filter(Boolean).join(' '), source: 'ekinet', extId: `ekinet:${r.mail}`, ekiRsv: r.rsv, ekiClosed: true });
+        out.refund++;
+      } else if (!cur) out.skip++;
+    }
+  }
+  return { saves: [...saves.values()], ...out };
+}
+let ekiRunning = false;
+// interactive=false：アプリを開いたとき・同期のたびの自動実行（ログインが切れていれば何もしない）
+async function ekinetRun({ interactive = false } = {}) {
+  if (ekiRunning) return; ekiRunning = true;
+  const status = m => { const el = $('#eki-status'); if (el) el.innerHTML = m; };
+  try {
+    const c = ekiCfg();
+    if (!interactive && (!c.auto || !driveClient || !Drive.canRead() || !Drive.tokenValid())) return;
+    if (!interactive && Date.now() - (c.last || 0) < 10 * 60000) return; // 10分に1回まで
+    status('えきねっと購入履歴を確認しています…');
+    const files = await Drive.findSheets(c.sheet);
+    const f = files.find(x => x.name === c.sheet) || files[0];
+    if (!f) { status(`「${esc(c.sheet)}」が見つかりません。最初の設定を済ませ、別のアカウントで作った場合は共有されているか確認してください。`); return; }
+    const rows = Parsers.parseEkinetSheet(await Drive.sheetCsv(f.id));
+    if (!rows) { status(`「${esc(f.name)}」の形が違います（1枚目のシートに「予約番号」「メールID」の見出しが必要です）。`); return; }
+    const b = ekinetBuild(rows);
+    for (const t of b.saves) await saveTx(t);
+    ekiSetCfg({ auto: true, last: Date.now() });
+    const msg = [b.add && `購入 ${b.add}件`, b.link && `銀行明細に区間を追加 ${b.link}件`, b.upd && `変更 ${b.upd}件`, b.refund && `払い戻し ${b.refund}件`].filter(Boolean).join('・');
+    status(`${new Date().toLocaleString('ja-JP')} に確認しました（表の行 ${rows.length}件）。${msg ? `登録：${msg}` : '新しいメールはありませんでした'}`);
+    if (msg) { toast(`えきねっと：${msg}`); refreshPayeeList(); if (!($('#suica-preview')?.childElementCount)) renderers[currentView]?.(); }
+  } catch (err) {
+    console.error(err);
+    status(esc(err.auth ? 'Googleへのログインが切れています。「今すぐ取り込む」を押してください' : /\(403\)/.test(err.message) ? 'ドライブのファイルを読む許可がありません。「今すぐ取り込む」を押して許可してください' : err.message));
+    if (interactive) toast(err.message);
+  } finally { ekiRunning = false; }
+}
+$('#eki-run').addEventListener('click', () => {
+  if (!driveClient) return toast('先に「設定」でGoogleドライブ同期を設定してください');
+  ekiSetCfg({ sheet: $('#eki-sheet').value.trim() || EKI_SHEET_DEFAULT });
+  Drive.setClient(driveClient);
+  if (!Drive.canRead() || !Drive.tokenValid()) {
+    if (Drive.usesRedirect()) toast('Googleの許可画面に移動します。戻ったら、もう一度「今すぐ取り込む」を押してください');
+    Drive.signIn(false, 'read').then(() => ekinetRun({ interactive: true }), err => toast(err.message));
+    return;
+  }
+  ekinetRun({ interactive: true });
+});
+$('#eki-copy').addEventListener('click', async () => {
+  try {
+    const code = await (await fetch('tools/ekinet-to-sheet.gs', { cache: 'no-cache' })).text();
+    await navigator.clipboard.writeText(code);
+    toast('スクリプトをコピーしました。Apps Scriptに貼り付けてください');
+  } catch (err) { toast('コピーできませんでした：' + err.message); }
+});
 function suicaInit() {
+  if (!$('#eki-sheet').value) $('#eki-sheet').value = ekiCfg().sheet;
   if (!$('#suica-year').value) $('#suica-year').value = new Date().getFullYear();
   if (!$('#suica-sheet').value) $('#suica-sheet').value = localStorage.getItem(SUICA_SHEET_KEY) || SUICA_SHEET_DEFAULT;
   Sync.cfg().then(c => { driveClient = c?.clientId || null; if (driveClient) { Drive.setClient(driveClient); Drive.preload(); } });
@@ -2386,6 +2492,7 @@ async function doSync(interactive) {
     else if (r.pendingChanged && currentView === 'receipt') renderers.receipt();
     if (interactive || r.received || r.removed) toast(`同期しました（受信 ${r.received}件・削除 ${r.removed}件）`);
   } else if (r && interactive) toast('同期しました（変更なし）');
+  ekinetRun(); // えきねっとの新しいメールがあれば取り込む（10分に1回まで）
   return r;
 }
 $('#sync-chip').addEventListener('click', () => doSync(true));
@@ -2446,6 +2553,8 @@ $('#sync-disconnect').addEventListener('click', async () => {
     const back = Drive.handleRedirect();
     if (back?.ok) { await DB.setMeta('syncCfg', { clientId: back.clientId, enabled: true }); toast('Googleにログインしました。同期します…'); }
     else if (back?.error) toast(back.error);
+    driveClient = (await Sync.cfg())?.clientId || null;
+    if (driveClient) Drive.setClient(driveClient);
     if (await Sync.enabled()) {
       hookAutoSync();
       Drive.preload();
