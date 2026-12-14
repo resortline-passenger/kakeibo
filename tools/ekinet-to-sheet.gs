@@ -11,6 +11,8 @@
  *  3. 上の関数の選択で「setup」を選んで「実行」→ 許可の画面で許可する
  *     （Gmailを読む・スプレッドシートを作る許可。読むのはえきねっとのメールだけです）
  *  4. これで1時間ごとに自動で実行されます。止めたいときは左の「トリガー」から削除
+ *  5. 表に何も書かれないときは、関数の選択で「check」を選んで実行し、下の「実行ログ」を見てください
+ *     （見つかったメールの受信日時・件名と、読み取れたかどうかを表示します。表には書きません）
  *
  * 書き込み先
  *  - EKINET_SPREADSHEET_ID を空のままにすると、このアカウントのドライブに「えきねっと購入履歴」を新しく作ります
@@ -23,12 +25,13 @@
  */
 
 // ここより後に受信したメールだけを読みます（最初の取り込み範囲）
-const EKINET_AFTER = '2026/11/01';
+const EKINET_AFTER = '2026/10/01';
 const EKINET_SHEET = 'えきねっと購入履歴';
 // 書き込み先のスプレッドシートのID（空なら上の名前で新しく作る）と、書き込むタブの名前
 const EKINET_SPREADSHEET_ID = '';
 const EKINET_TAB = 'えきねっと';
-const EKINET_QUERY = 'from:reservation@eki-net.com (subject:申込完了 OR subject:変更完了 OR subject:払戻完了)';
+// 件名での絞り込みはせず、えきねっとからのメールをすべて見て、本文で申込・変更・払戻を判断する
+const EKINET_QUERY = 'from:eki-net.com';
 const EKINET_HEAD = ['受信日時', '種別', '予約番号', '乗車日', '出発駅', '出発時刻', '到着駅', '到着時刻', '列車', '設備', '割引', '金額', '払戻手数料', '支払方法', 'ブランド', 'カード下4桁', 'メールID'];
 
 function setup() {
@@ -83,7 +86,35 @@ function run() {
   if (rows.length) {
     sh.getRange(sh.getLastRow() + 1, 1, rows.length, EKINET_HEAD.length).setNumberFormat('@').setValues(rows);
   }
+  Logger.log(`書き込み先：「${sh.getParent().getName()}」の「${sh.getName()}」タブ。新しく書き込んだ行：${rows.length}件`);
   return rows.length;
+}
+
+// 調べるだけ（表には書きません）：見つかったメールと、読み取れたかを実行ログに出す
+function check() {
+  const tz = Session.getScriptTimeZone();
+  const all = GmailApp.search('from:eki-net.com', 0, 30);
+  Logger.log(`えきねっとからのメール（期間の指定なし・最大30スレッド）：${all.length}スレッド`);
+  const q = `${EKINET_QUERY} after:${EKINET_AFTER}`;
+  const threads = GmailApp.search(q, 0, 50);
+  Logger.log(`検索「${q}」：${threads.length}スレッド`);
+  let n = 0;
+  for (const th of threads) for (const m of th.getMessages()) {
+    if (n++ >= 40) break;
+    const body = m.getPlainBody() || '';
+    const r = parseEkinet_(body, m.getDate());
+    const why = !/eki-net\.com/.test(m.getFrom()) ? '送信元がえきねっとではない'
+      : !r ? `種別を判断できない（本文${body.length}文字${body.length ? '' : '：テキストの本文が無い'}）`
+      : !r.金額 ? `${r.種別}／金額を読めない` : `${r.種別}／${r.乗車日} ${r.出発駅}→${r.到着駅} ${r.金額}円`;
+    Logger.log(`${Utilities.formatDate(m.getDate(), tz, 'yyyy-MM-dd HH:mm')}｜${m.getSubject()}｜${why}`);
+  }
+  if (EKINET_SPREADSHEET_ID) {
+    try {
+      const ss = SpreadsheetApp.openById(EKINET_SPREADSHEET_ID.trim());
+      const sh = ss.getSheetByName(EKINET_TAB);
+      Logger.log(`書き込み先：「${ss.getName()}」／「${EKINET_TAB}」タブ：${sh ? `あり（${sh.getLastRow()}行）` : 'まだ無い'}`);
+    } catch (e) { Logger.log('書き込み先の表を開けません：' + e.message); }
+  } else Logger.log('EKINET_SPREADSHEET_ID が空です（このアカウントに「えきねっと購入履歴」を作って書きます）');
 }
 
 function parseEkinet_(body, date) {
