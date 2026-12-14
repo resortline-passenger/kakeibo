@@ -24,8 +24,11 @@
  * メールの本文・カード番号の全桁などは保存しません（カードは下4桁とブランドだけ）。
  */
 
-// ここより後に受信したメールだけを読みます（最初の取り込み範囲）
-const EKINET_AFTER = '2026/10/01';
+// この日（日本時間の0時）以降に受信したメールだけを読みます（取り込みの開始日）
+const EKINET_AFTER = '2026/11/29';
+// Gmailの after: は日本時間とずれるので、1日前から探して、受信日時でもう一度確かめる
+const afterDate_ = () => new Date(EKINET_AFTER.replace(/\//g, '-') + 'T00:00:00+09:00');
+const afterQuery_ = () => 'after:' + Utilities.formatDate(new Date(afterDate_().getTime() - 86400000), 'Asia/Tokyo', 'yyyy/MM/dd');
 const EKINET_SHEET = 'えきねっと購入履歴';
 // 書き込み先のスプレッドシートのID（空なら上の名前で新しく作る）と、書き込むタブの名前
 const EKINET_SPREADSHEET_ID = '';
@@ -74,9 +77,9 @@ function run() {
   const done = new Set(last > 1 ? sh.getRange(2, idCol, last - 1, 1).getValues().map(r => String(r[0])) : []);
   const rows = [];
   for (let start = 0; ; start += 50) {
-    const threads = GmailApp.search(`${EKINET_QUERY} after:${EKINET_AFTER}`, start, 50);
+    const threads = GmailApp.search(`${EKINET_QUERY} ${afterQuery_()}`, start, 50);
     for (const th of threads) for (const m of th.getMessages()) {
-      if (done.has(m.getId()) || !EKINET_FROM.test(m.getFrom())) continue;
+      if (done.has(m.getId()) || !EKINET_FROM.test(m.getFrom()) || m.getDate() < afterDate_()) continue;
       const r = parseEkinet_(m.getPlainBody(), m.getDate());
       if (!r) continue;
       rows.push([...EKINET_HEAD.slice(0, -1).map(k => r[k] ?? ''), m.getId()]);
@@ -97,7 +100,7 @@ function check() {
   const tz = Session.getScriptTimeZone();
   const all = GmailApp.search(EKINET_QUERY, 0, 30);
   Logger.log(`えきねっと・iCloudからのメール（期間の指定なし・最大30スレッド）：${all.length}スレッド`);
-  const q = `${EKINET_QUERY} after:${EKINET_AFTER}`;
+  const q = `${EKINET_QUERY} ${afterQuery_()}`;
   const threads = GmailApp.search(q, 0, 50);
   Logger.log(`検索「${q}」：${threads.length}スレッド`);
   let n = 0;
@@ -106,7 +109,7 @@ function check() {
     const body = m.getPlainBody() || '';
     const r = parseEkinet_(body, m.getDate());
     if (!EKINET_FROM.test(m.getFrom())) continue; // えきねっと以外のiCloudのメールは表示しない
-    const why = !r ? `種別を判断できない（本文${body.length}文字${body.length ? '' : '：テキストの本文が無い'}）`
+    const why = m.getDate() < afterDate_() ? `${EKINET_AFTER}より前なので読まない` : !r ? `種別を判断できない（本文${body.length}文字${body.length ? '' : '：テキストの本文が無い'}）`
       : !r.金額 ? `${r.種別}／金額を読めない` : `${r.種別}／${r.乗車日} ${r.出発駅}→${r.到着駅} ${r.金額}円`;
     Logger.log(`${Utilities.formatDate(m.getDate(), tz, 'yyyy-MM-dd HH:mm')}｜${m.getSubject()}｜${why}`);
   }
