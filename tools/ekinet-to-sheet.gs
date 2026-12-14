@@ -31,7 +31,9 @@ const EKINET_SHEET = 'えきねっと購入履歴';
 const EKINET_SPREADSHEET_ID = '';
 const EKINET_TAB = 'えきねっと';
 // 件名での絞り込みはせず、えきねっとからのメールをすべて見て、本文で申込・変更・払戻を判断する
-const EKINET_QUERY = 'from:eki-net.com';
+// iCloudの「メールを非公開」を通して届くと、送信元が reservation_at_eki-net_com_…@icloud.com のようになるので、それも読む
+const EKINET_QUERY = '{from:eki-net.com from:icloud.com}';
+const EKINET_FROM = /eki-net[._]com/i;
 const EKINET_HEAD = ['受信日時', '種別', '予約番号', '乗車日', '出発駅', '出発時刻', '到着駅', '到着時刻', '列車', '設備', '割引', '金額', '払戻手数料', '支払方法', 'ブランド', 'カード下4桁', 'メールID'];
 
 function setup() {
@@ -74,7 +76,7 @@ function run() {
   for (let start = 0; ; start += 50) {
     const threads = GmailApp.search(`${EKINET_QUERY} after:${EKINET_AFTER}`, start, 50);
     for (const th of threads) for (const m of th.getMessages()) {
-      if (done.has(m.getId()) || !/eki-net\.com/.test(m.getFrom())) continue;
+      if (done.has(m.getId()) || !EKINET_FROM.test(m.getFrom())) continue;
       const r = parseEkinet_(m.getPlainBody(), m.getDate());
       if (!r) continue;
       rows.push([...EKINET_HEAD.slice(0, -1).map(k => r[k] ?? ''), m.getId()]);
@@ -93,8 +95,8 @@ function run() {
 // 調べるだけ（表には書きません）：見つかったメールと、読み取れたかを実行ログに出す
 function check() {
   const tz = Session.getScriptTimeZone();
-  const all = GmailApp.search('from:eki-net.com', 0, 30);
-  Logger.log(`えきねっとからのメール（期間の指定なし・最大30スレッド）：${all.length}スレッド`);
+  const all = GmailApp.search(EKINET_QUERY, 0, 30);
+  Logger.log(`えきねっと・iCloudからのメール（期間の指定なし・最大30スレッド）：${all.length}スレッド`);
   const q = `${EKINET_QUERY} after:${EKINET_AFTER}`;
   const threads = GmailApp.search(q, 0, 50);
   Logger.log(`検索「${q}」：${threads.length}スレッド`);
@@ -103,8 +105,8 @@ function check() {
     if (n++ >= 40) break;
     const body = m.getPlainBody() || '';
     const r = parseEkinet_(body, m.getDate());
-    const why = !/eki-net\.com/.test(m.getFrom()) ? '送信元がえきねっとではない'
-      : !r ? `種別を判断できない（本文${body.length}文字${body.length ? '' : '：テキストの本文が無い'}）`
+    if (!EKINET_FROM.test(m.getFrom())) continue; // えきねっと以外のiCloudのメールは表示しない
+    const why = !r ? `種別を判断できない（本文${body.length}文字${body.length ? '' : '：テキストの本文が無い'}）`
       : !r.金額 ? `${r.種別}／金額を読めない` : `${r.種別}／${r.乗車日} ${r.出発駅}→${r.到着駅} ${r.金額}円`;
     Logger.log(`${Utilities.formatDate(m.getDate(), tz, 'yyyy-MM-dd HH:mm')}｜${m.getSubject()}｜${why}`);
   }
