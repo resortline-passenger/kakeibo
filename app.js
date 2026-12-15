@@ -2037,9 +2037,11 @@ function ekinetBuild(rows) {
       const before = cur.amount, diff = r.amount - before;
       Object.assign(cur, { transit: { from: r.from, to: r.to } });
       if (cur.source === 'ekinet') {
-        // えきねっとから登録した購入は、変更後の内容・金額に書き換える
+        // えきねっとから登録した購入（クレジットカードなど）は、元の取引を変更後の内容で上書きする（日時も変更した日にする）
+        // ※取引を消して作り直すと、元の申込メールが未処理に戻って次の取り込みでまた登録されるので、同じ取引を書き換える
         cur.memo = [ekiMemo(r), diff ? `（変更 ${yen(before)}→${yen(r.amount)}）` : ''].filter(Boolean).join(' ');
         if (r.amount > 0) cur.amount = r.amount;
+        cur.date = r.at.slice(0, 10); cur.time = r.at.slice(11, 16);
         mark(cur, r); save(cur); out.upd++;
       } else {
         // 銀行明細の取引は金額を変えず、差額を別に記録する
