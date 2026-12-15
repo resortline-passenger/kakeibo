@@ -2009,7 +2009,7 @@ const ekiMemo = r => [r.ride ? `乗車 ${+r.ride.slice(5, 7)}/${+r.ride.slice(8,
 const ekiAcct = r => (r.last4 && acctFor(`末尾${r.last4}`, ['card', 'bank'])) || acctFor(r.brand, ['card']) || firstOfType('card', 'a_cash');
 // 表の行 → 帳簿の変更（まだ保存しない）
 function ekinetBuild(rows) {
-  const done = extIds(), saves = new Map(), out = { add: 0, upd: 0, refund: 0, link: 0, skip: 0 };
+  const done = extIds(), saves = new Map(), out = { add: 0, upd: 0, refund: 0, link: 0, skip: 0, pre: [] };
   const open = new Map(); // 予約番号 → いま有効な購入の取引（払戻で閉じる）
   for (const t of [...S.tx].filter(t => t.ekiRsv && !t.ekiClosed).sort((a, b) => a.date.localeCompare(b.date))) open.set(t.ekiRsv, t);
   const save = t => saves.set(t.id || t, t);
@@ -2033,7 +2033,9 @@ function ekinetBuild(rows) {
     const cur = open.get(r.rsv);
     if (r.kind === '申込') { if (r.amount > 0) open.set(r.rsv, buy(r)); else out.skip++; }
     else if (r.kind === '変更') {
-      if (!cur) { if (r.amount > 0) open.set(r.rsv, buy(r, '（変更。元の申込は取り込み前）')); else out.skip++; continue; }
+      // 元の申込が取り込み前（開始日より前に購入）：変更メールには変更後の総額しか無く、実際に動いた差額が分からない。
+      // 総額を支出にすると元の購入分を二重に数えるので登録しない（状況の欄に出すので、差額は必要なら手入力）
+      if (!cur) { out.pre.push(r); continue; }
       const before = cur.amount, diff = r.amount - before;
       Object.assign(cur, { transit: { from: r.from, to: r.to } });
       if (cur.source === 'ekinet') {
@@ -2080,7 +2082,9 @@ async function ekinetRun({ interactive = false } = {}) {
     for (const t of b.saves) await saveTx(t);
     ekiSetCfg({ auto: true, last: Date.now() });
     const msg = [b.add && `購入 ${b.add}件`, b.link && `銀行明細に区間を追加 ${b.link}件`, b.upd && `変更 ${b.upd}件`, b.refund && `払い戻し ${b.refund}件`].filter(Boolean).join('・');
-    status(`${new Date().toLocaleString('ja-JP')} に確認しました（表の行 ${rows.length}件）。${msg ? `登録：${msg}` : '新しいメールはありませんでした'}`);
+    const pre = [...new Map(b.pre.map(r => [r.rsv, r])).values()];
+    status(`${new Date().toLocaleString('ja-JP')} に確認しました（表の行 ${rows.length}件）。${msg ? `登録：${msg}` : '新しいメールはありませんでした'}`
+      + (pre.length ? `<br><span class="small">元の申込が取り込み前の変更は登録していません（${pre.map(r => esc(`予約番号${r.rsv} ${r.from}→${r.to} 変更後 ${yen(r.amount)}`)).join('、')}）。差額の請求があれば「取引一覧」の「＋ 手入力」で入れてください。</span>` : ''));
     if (msg) { toast(`えきねっと：${msg}`); refreshPayeeList(); if (!($('#suica-preview')?.childElementCount)) renderers[currentView]?.(); }
   } catch (err) {
     console.error(err);
