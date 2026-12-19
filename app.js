@@ -924,7 +924,7 @@ $('#list-pages').addEventListener('click', async e => {
     const p = billPages().find(x => x.id === b.dataset.pgUndo); if (!p) return;
     if (!confirm(`${p.at.replace(/-/g, '/')}「${p.title || '（題名なし）'}」を取り消し、含めた ${p.tx.length}件（${yen(billOf(p.tx))}）を未請求に戻しますか？\n\n※相手に送ったリンクはそのまま開けます（ページの中身はリンク自体に入っているため、こちらからは消せません）。`)) return;
     for (const t of p.tx) { delete t.billedAt; delete t.billedTitle; delete t.billedId; await saveTx(t); }
-    const links = await DB.getMeta('guestPages', {}); delete links[p.id]; await DB.setMeta('guestPages', links);
+    const links = await DB.getMeta('guestPages', {}); links[p.id] = { del: true, at: Date.now() }; await DB.setMeta('guestPages', links); // 取り消しも同期で伝える
     if (listPage === p.id) listPage = '';
     toast(`取り消しました：${p.tx.length}件を未請求に戻しました`);
     renderers.list();
@@ -1120,8 +1120,8 @@ const Guest = {
     // 含めた取引を請求済として記録（取引一覧の「請求済」タブに出る）
     const pid = 'g' + uid();
     for (const t of this.items) { t.billedAt = data.issued; t.billedTitle = data.title; t.billedId = pid; delete t.selfPay; await saveTx(t); }
-    // リンクと請求額はこの端末に控える（「請求済」タブの「ページを開く」用）
-    const links = await DB.getMeta('guestPages', {}); links[pid] = { url, amount }; await DB.setMeta('guestPages', links);
+    // リンクと請求額を控える（「請求済」タブの「ページを開く」用。Googleドライブ同期でほかの端末にも届く）
+    const links = await DB.getMeta('guestPages', {}); links[pid] = { url, amount, at: Date.now() }; await DB.setMeta('guestPages', links); // 同期でほかの端末にも届く
     renderers.list();
     $('#guest-url').value = url;
     $('#guest-open').href = url;

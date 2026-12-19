@@ -306,6 +306,13 @@ const Sync = (() => {
     };
   }
 
+  // 作ったゲストページのリンク { ページID: { url, amount, at, del? } }：ページごとに新しい方（at）を残す。取り消しは del で記録
+  function mergeGuestPages(a = {}, b = {}) {
+    const out = { ...a };
+    for (const [k, v] of Object.entries(b || {})) if (v && (!out[k] || (v.at || 0) > (out[k].at || 0))) out[k] = v;
+    return out;
+  }
+
   async function run() {
     setStatus({ state: 'syncing', msg: '同期中…' });
     const files = await Drive.list();
@@ -313,6 +320,8 @@ const Sync = (() => {
     const remote = stateFile ? JSON.parse(await (await Drive.download(stateFile.id)).text()) : null;
     const local = await localState();
     const merged = SyncCore.merge(local, remote);
+    const gpLocal = await DB.getMeta('guestPages', {}), gp = mergeGuestPages(gpLocal, remote?.guestPages);
+    const gpChanged = JSON.stringify(gpLocal) !== JSON.stringify(gp);
 
     // この端末に反映
     const localMap = new Map(local.tx.map(t => [t.id, t]));
@@ -324,7 +333,7 @@ const Sync = (() => {
     const pPut = merged.pending.filter(p => { const m = lp.get(p.id); return !m || JSON.stringify(m) !== JSON.stringify(p); });
     const pDel = local.pending.filter(p => !mp.has(p.id));
     const pendingChanged = pPut.length + pDel.length > 0 || (merged.aiCfgAt || 0) !== (local.aiCfgAt || 0);
-    const changed = put.length + del.length > 0 || pendingChanged ||
+    const changed = put.length + del.length > 0 || pendingChanged || gpChanged ||
       JSON.stringify([local.accounts, local.cats, local.recons]) !== JSON.stringify([merged.accounts, merged.cats, merged.recons]);
     await DB.silently(async () => {
       if (put.length) await DB.putMany('tx', put);
@@ -336,6 +345,7 @@ const Sync = (() => {
       for (const p of pPut) await DB.put('pending', p);
       for (const p of pDel) await DB.del('pending', p.id);
       if (merged.aiCfg) await DB.setMeta('aiCfg', merged.aiCfg, merged.aiCfgAt);
+      if (gpChanged) await DB.setMeta('guestPages', gp);
     });
 
     // 添付ファイル：この端末にしかないものをアップロード、どの取引にも使われていないものは削除
@@ -355,7 +365,7 @@ const Sync = (() => {
     await DB.setMeta('remoteFiles', [...remoteAtt].map(([fileId, f]) => ({ fileId, driveId: f.id, hash: f.appProperties?.hash || '', name: f.appProperties?.name || '', type: f.appProperties?.type || '' })));
 
     // ドライブに保存
-    const blob = new Blob([JSON.stringify({ app: 'my-kakeibo', version: 1, savedAt: new Date().toISOString(), ...merged })], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ app: 'my-kakeibo', version: 1, savedAt: new Date().toISOString(), ...merged, guestPages: gp })], { type: 'application/json' });
     if (stateFile) await Drive.update(stateFile.id, blob); else await Drive.create(STATE, blob);
 
     await DB.setMeta('lastSync', Date.now());
