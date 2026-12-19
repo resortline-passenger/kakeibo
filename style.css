@@ -159,6 +159,18 @@ form .row .dt input[type=time] { width: 7.5em; flex: none; }
 
 /* 取引一覧のチェック・ゲストページ */
 #list-table .c-chk { width: 28px; text-align: center; }
+.billtabs { display: flex; border-bottom: 1px solid var(--line); margin: 4px 0 10px; }
+.billtabs button { background: none; color: var(--muted); border: none; border-bottom: 3px solid transparent; border-radius: 0; padding: 8px 16px; font-size: 15px; }
+.billtabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.billtabs button b { font-weight: 400; font-size: 12px; margin-left: 4px; }
+.badge.billed { background: #e6f4ea; color: #1e7a34; }
+.pages { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; background: #fafcff; }
+.pages h3 { margin: 0 0 6px; font-size: 14px; }
+.pages .pg { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+.pages .pg:first-of-type { border-top: none; }
+.pages .pg.on { background: #eef4ff; }
+.pages .pg .pg-t { flex: 1 1 12em; }
+.pages .pg .pg-b { display: flex; gap: 6px; }
 #list-table tr.txrow { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 #list-table tr.txrow.on { background: #f2f7ff; }
 #list-table tr.txrow:hover { background: #e9f1fd; }
@@ -239,3 +251,4 @@ table.assets .asub td:first-child { padding-left: 1.5em; }
 table.assets .atotal th { border-top: 2px solid #d1d5db; font-size: 1.05em; }
 table.assets .atotal th.num { text-align: right; }
 #list-sel button { white-space: nowrap; }
+.btn.small { padding: 2px 8px; font-size: 13px; text-decoration: none; }

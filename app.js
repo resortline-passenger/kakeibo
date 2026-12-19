@@ -778,6 +778,22 @@ document.addEventListener('click', e => {
 // チェックを外した取引（初期状態はすべてチェックON）
 const listUnchecked = new Set();
 let listRows = [];
+// 請求の状況：ゲストページを作ったとき、含めた取引に billedAt（作成日）と billedTitle（ページの題名）を記録する
+let listBill = ''; // '' 全取引 / 'unbilled' 未請求 / 'billed' 請求済
+let listPage = ''; // 請求済タブで、1つのゲストページ（billedId）の取引だけを表示
+// ゲストページ（＝一緒に請求した取引のまとまり）の一覧。取引の billedId でまとめる（同期した端末でも同じになる）
+function billPages() {
+  const m = new Map();
+  for (const t of S.tx) if (t.billedAt) {
+    const id = t.billedId || `old:${t.billedAt}:${t.billedTitle || ''}`;
+    const p = m.get(id) || { id, at: t.billedAt, title: t.billedTitle || '', tx: [] };
+    p.tx.push(t); m.set(id, p);
+  }
+  return [...m.values()].sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+}
+const pageOf = t => t.billedId || `old:${t.billedAt}:${t.billedTitle || ''}`;
+const billable = t => (t.kind === 'expense' || t.kind === 'income') && !isAdj(t);
+const billIs = (t, b) => !b || (billable(t) && (b === 'billed' ? !!t.billedAt : !t.billedAt));
 renderers.list = () => {
   drawMonths('list');
   const aSel = $('#list-account'), cSel = $('#list-cat'), sSel = $('#list-src');
@@ -806,7 +822,15 @@ renderers.list = () => {
     + chip('ok', '🔒 確定') + (merged ? `<span class="muted small">（うちPayPay＋レシートを1件にまとめた支払い ${merged}件）</span>` : '')
     + chip('edited', '✎ 修正あり') + chip('tamper', '⚠ 要確認') + chip('none', '未確定')
     + (listTsFilter ? '<button type="button" class="link" data-tsf="">絞り込みを解除</button>' : '');
-  const rows = listTsFilter ? base.filter(t => (sealState(t) || 'none') === listTsFilter) : base;
+  // 請求タブの件数（ほかの絞り込みを掛けた後）
+  $$('#list-bill button').forEach(b => {
+    b.classList.toggle('on', b.dataset.bill === listBill); b.setAttribute('aria-selected', b.dataset.bill === listBill);
+    const n = b.dataset.bill ? base.filter(t => billIs(t, b.dataset.bill)).length : base.length;
+    b.innerHTML = `${{ '': '全取引', unbilled: '未請求', billed: '請求済' }[b.dataset.bill]}<b>${n}</b>`;
+  });
+  if (listBill !== 'billed') listPage = '';
+  const rows = (listTsFilter ? base.filter(t => (sealState(t) || 'none') === listTsFilter) : base).filter(t => billIs(t, listBill) && (!listPage || (t.billedAt && pageOf(t) === listPage)));
+  drawBillPages();
   const inc = rows.filter(t => t.kind === 'income' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
   const exp = rows.filter(t => t.kind === 'expense' && !isAdj(t)).reduce((s, t) => s + t.amount, 0);
   const adj = rows.filter(isAdj).reduce((s, t) => s + (t.kind === 'income' ? t.amount : -t.amount), 0);
@@ -820,7 +844,7 @@ renderers.list = () => {
       const cls = isAdj(t) || t.kind === 'transfer' ? 'muted' : t.kind === 'income' ? 'inc' : 'exp';
       const ac = t.kind === 'transfer' ? `${esc(acctName(t.accountId))} → ${esc(acctName(t.toAccountId))}` : esc(acctName(t.accountId));
       const desc = [t.payee, t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : '', t.memo].filter(Boolean).map(esc).join(' / ');
-      return `<tr class="txrow${listUnchecked.has(t.id) ? '' : ' on'}" data-id="${t.id}"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}<br>${tsInfo(t).html}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${isAdj(t) ? '残高調整' : KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
+      return `<tr class="txrow${listUnchecked.has(t.id) ? '' : ' on'}" data-id="${t.id}"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}<br>${tsInfo(t).html}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${isAdj(t) ? '残高調整' : KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span>${t.billedAt ? `<span class="badge billed" title="${esc(t.billedTitle || '')}">請求済 ${esc(t.billedAt.slice(5).replace('-', '/'))}</span>` : ''}</td>
         <td class="c-acct">${ac}</td><td class="c-cat">${esc(t.category || '')}</td><td class="c-desc">${desc || '<span class="muted">（内容なし）</span>'}</td><td class="num c-amt ${cls}">${sign}${yen(t.amount)}</td>
         <td class="c-file">${t.fileId ? `<button class="link" data-file="${t.fileId}" title="添付を表示">📎</button>` : ''}</td>
         <td class="c-ops"><button class="small secondary" data-edit="${t.id}">編集</button> <button class="small secondary" data-del="${t.id}">削除</button></td></tr>`;
@@ -846,7 +870,9 @@ function updateListSel() {
   const bill = billOf(sel);
   $('#list-sel').innerHTML = `チェック ${sel.length}件　請求対象 <b>${yen(bill)}</b> <span class="muted">（支出 − 収入。振替は含めません）</span>
     <button id="list-chk-food" class="small secondary" ${listRows.some(isFoodNotSbux) ? '' : 'disabled'} title="カテゴリが食費の支出のうち、スターバックス以外だけにチェックを付けます">食費（スタバ以外）だけチェック</button>
-    <button id="guest-new" class="small" ${billable.length && bill > 0 ? '' : 'disabled'}>ゲストページを作成</button>`;
+    <button id="guest-new" class="small" ${billable.length && bill > 0 ? '' : 'disabled'}>ゲストページを作成</button>
+    ${listBill === 'unbilled' ? `<button id="list-mark-billed" class="small secondary" ${billable.length ? '' : 'disabled'} title="ゲストページを使わずに請求した分などを、請求済として記録します">請求済にする</button>` : ''}
+    ${listBill === 'billed' ? `<button id="list-mark-unbilled" class="small secondary" ${sel.length ? '' : 'disabled'}>未請求に戻す</button>` : ''}`;
   const all = $('#list-chk-all');
   if (all) { const on = sel.length; all.checked = on === listRows.length && on > 0; all.indeterminate = on > 0 && on < listRows.length; }
 }
@@ -868,6 +894,53 @@ $('#list-table').addEventListener('click', e => {
   const id = tr.dataset.id;
   if (listUnchecked.has(id)) listUnchecked.delete(id); else listUnchecked.add(id);
   syncListChecks();
+});
+$('#list-bill').addEventListener('click', e => {
+  const b = e.target.closest('button[data-bill]'); if (!b) return;
+  listBill = b.dataset.bill; renderers.list();
+});
+// 請求済タブの上：作ったゲストページの一覧（作成日・題名・件数・金額、取引の表示、リンク、取り消し）
+async function drawBillPages() {
+  const box = $('#list-pages');
+  if (listBill !== 'billed') { box.hidden = true; return; }
+  const pages = billPages(), links = await DB.getMeta('guestPages', {});
+  box.hidden = false;
+  box.innerHTML = `<h3>作ったゲストページ（${pages.length}件）${listPage ? ' <button type="button" class="link" data-pg-all>すべての請求済を表示</button>' : ''}</h3>`
+    + (pages.length ? pages.map(p => `<div class="pg${p.id === listPage ? ' on' : ''}">
+      <span class="pg-t">${esc(p.at.replace(/-/g, '/'))}　${esc(p.title || '（題名なし）')}　<span class="muted">${p.tx.length}件 ${yen(billOf(p.tx))}${links[p.id]?.amount ? ` → 請求額 ${yen(links[p.id].amount)}` : ''}</span></span>
+      <span class="pg-b"><button type="button" class="small secondary" data-pg-show="${esc(p.id)}">取引を表示</button>
+      ${links[p.id]?.url ? `<a class="btn small secondary" href="${esc(links[p.id].url)}" target="_blank" rel="noopener">ページを開く</a>` : ''}
+      <button type="button" class="small danger" data-pg-undo="${esc(p.id)}">取り消す</button></span></div>`).join('')
+      : '<p class="muted small">まだありません。取引にチェックを付けて「ゲストページを作成」すると、ここに作った日ごとに記録されます。</p>');
+}
+$('#list-pages').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.pgShow !== undefined) { listPage = listPage === b.dataset.pgShow ? '' : b.dataset.pgShow; return renderers.list(); }
+  if (b.dataset.pgAll !== undefined) { listPage = ''; return renderers.list(); }
+  if (b.dataset.pgUndo !== undefined) {
+    const p = billPages().find(x => x.id === b.dataset.pgUndo); if (!p) return;
+    if (!confirm(`${p.at.replace(/-/g, '/')}「${p.title || '（題名なし）'}」を取り消し、含めた ${p.tx.length}件（${yen(billOf(p.tx))}）を未請求に戻しますか？\n\n※相手に送ったリンクはそのまま開けます（ページの中身はリンク自体に入っているため、こちらからは消せません）。`)) return;
+    for (const t of p.tx) { delete t.billedAt; delete t.billedTitle; delete t.billedId; await saveTx(t); }
+    const links = await DB.getMeta('guestPages', {}); delete links[p.id]; await DB.setMeta('guestPages', links);
+    if (listPage === p.id) listPage = '';
+    toast(`取り消しました：${p.tx.length}件を未請求に戻しました`);
+    renderers.list();
+  }
+});
+// チェックした取引の請求済・未請求を手で切り替える（ゲストページを作る前に請求した分など）
+$('#list-sel').addEventListener('click', async e => {
+  const on = e.target.id === 'list-mark-billed', off = e.target.id === 'list-mark-unbilled';
+  if (!on && !off) return;
+  const list = listSelected().filter(t => billable(t) && (on ? !t.billedAt : t.billedAt));
+  if (!list.length) return;
+  if (!confirm(`チェックした ${list.length}件（${yen(billOf(list))}）を${on ? '請求済' : '未請求'}にしますか？`)) return;
+  const pid = 'm' + uid();
+  for (const t of list) {
+    if (on) { t.billedAt = today(); t.billedTitle = '手動で請求済にした'; t.billedId = pid; } else { delete t.billedAt; delete t.billedTitle; delete t.billedId; }
+    await saveTx(t);
+  }
+  toast(`${list.length}件を${on ? '請求済' : '未請求'}にしました`);
+  renderers.list();
 });
 $('#list-sel').addEventListener('click', e => {
   if (e.target.id !== 'list-chk-food') return;
@@ -1030,6 +1103,12 @@ const Guest = {
       })),
     };
     const url = new URL('guest.html', location.href).href.split('#')[0] + '#' + await packGuest(data);
+    // 含めた取引を請求済として記録（取引一覧の「請求済」タブに出る）
+    const pid = 'g' + uid();
+    for (const t of this.items) { t.billedAt = data.issued; t.billedTitle = data.title; t.billedId = pid; await saveTx(t); }
+    // リンクと請求額はこの端末に控える（「請求済」タブの「ページを開く」用）
+    const links = await DB.getMeta('guestPages', {}); links[pid] = { url, amount }; await DB.setMeta('guestPages', links);
+    renderers.list();
     $('#guest-url').value = url;
     $('#guest-open').href = url;
     $('#guest-share').hidden = !navigator.share;
@@ -1037,7 +1116,12 @@ const Guest = {
     $('#guest-url').scrollIntoView({ block: 'nearest' });
   },
 };
-document.addEventListener('click', e => { if (e.target.id === 'guest-new') Guest.open(); });
+document.addEventListener('click', e => {
+  if (e.target.id !== 'guest-new') return;
+  const dup = listSelected().filter(t => t.billedAt && billable(t));
+  if (dup.length && !confirm(`チェックした中に、請求済の取引が ${dup.length}件あります（${[...new Set(dup.map(t => `${t.billedAt.replace(/-/g, '/')}「${t.billedTitle || ''}」`))].join('、')}）。\n二重に請求しないよう、外す場合は「キャンセル」を押して「未請求」タブから選んでください。\nこのまま含めますか？（含めた取引は新しいページの請求済に移ります）`)) return;
+  Guest.open();
+});
 $('#guest-form').addEventListener('submit', e => {
   e.preventDefault();
   const f = e.target;
