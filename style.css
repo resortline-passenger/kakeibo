@@ -164,6 +164,7 @@ form .row .dt input[type=time] { width: 7.5em; flex: none; }
 .billtabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .billtabs button b { font-weight: 400; font-size: 12px; margin-left: 4px; }
 .badge.billed { background: #e6f4ea; color: #1e7a34; }
+.badge.self { background: #f1f1f1; color: #555; }
 .pages { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; background: #fafcff; }
 .pages h3 { margin: 0 0 6px; font-size: 14px; }
 .pages .pg { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 0; border-top: 1px solid var(--line); }

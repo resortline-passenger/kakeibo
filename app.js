@@ -793,7 +793,8 @@ function billPages() {
 }
 const pageOf = t => t.billedId || `old:${t.billedAt}:${t.billedTitle || ''}`;
 const billable = t => (t.kind === 'expense' || t.kind === 'income') && !isAdj(t);
-const billIs = (t, b) => !b || (billable(t) && (b === 'billed' ? !!t.billedAt : !t.billedAt));
+// 自己負担：請求しないと決めた取引（取引の selfPay）。未請求からここへ移す
+const billIs = (t, b) => !b || (billable(t) && (b === 'billed' ? !!t.billedAt : b === 'self' ? !t.billedAt && !!t.selfPay : !t.billedAt && !t.selfPay));
 renderers.list = () => {
   drawMonths('list');
   const aSel = $('#list-account'), cSel = $('#list-cat'), sSel = $('#list-src');
@@ -826,7 +827,7 @@ renderers.list = () => {
   $$('#list-bill button').forEach(b => {
     b.classList.toggle('on', b.dataset.bill === listBill); b.setAttribute('aria-selected', b.dataset.bill === listBill);
     const n = b.dataset.bill ? base.filter(t => billIs(t, b.dataset.bill)).length : base.length;
-    b.innerHTML = `${{ '': '全取引', unbilled: '未請求', billed: '請求済' }[b.dataset.bill]}<b>${n}</b>`;
+    b.innerHTML = `${{ '': '全取引', unbilled: '未請求', self: '自己負担', billed: '請求済' }[b.dataset.bill]}<b>${n}</b>`;
   });
   if (listBill !== 'billed') listPage = '';
   const rows = (listTsFilter ? base.filter(t => (sealState(t) || 'none') === listTsFilter) : base).filter(t => billIs(t, listBill) && (!listPage || (t.billedAt && pageOf(t) === listPage)));
@@ -844,7 +845,7 @@ renderers.list = () => {
       const cls = isAdj(t) || t.kind === 'transfer' ? 'muted' : t.kind === 'income' ? 'inc' : 'exp';
       const ac = t.kind === 'transfer' ? `${esc(acctName(t.accountId))} → ${esc(acctName(t.toAccountId))}` : esc(acctName(t.accountId));
       const desc = [t.payee, t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : '', t.memo].filter(Boolean).map(esc).join(' / ');
-      return `<tr class="txrow${listUnchecked.has(t.id) ? '' : ' on'}" data-id="${t.id}"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}<br>${tsInfo(t).html}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${isAdj(t) ? '残高調整' : KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span>${t.billedAt ? `<span class="badge billed" title="${esc(t.billedTitle || '')}">請求済 ${esc(t.billedAt.slice(5).replace('-', '/'))}</span>` : ''}</td>
+      return `<tr class="txrow${listUnchecked.has(t.id) ? '' : ' on'}" data-id="${t.id}"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}<br>${tsInfo(t).html}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${isAdj(t) ? '残高調整' : KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span>${t.billedAt ? `<span class="badge billed" title="${esc(t.billedTitle || '')}">請求済 ${esc(t.billedAt.slice(5).replace('-', '/'))}</span>` : t.selfPay && billable(t) ? '<span class="badge self">自己負担</span>' : ''}</td>
         <td class="c-acct">${ac}</td><td class="c-cat">${esc(t.category || '')}</td><td class="c-desc">${desc || '<span class="muted">（内容なし）</span>'}</td><td class="num c-amt ${cls}">${sign}${yen(t.amount)}</td>
         <td class="c-file">${t.fileId ? `<button class="link" data-file="${t.fileId}" title="添付を表示">📎</button>` : ''}</td>
         <td class="c-ops"><button class="small secondary" data-edit="${t.id}">編集</button> <button class="small secondary" data-del="${t.id}">削除</button></td></tr>`;
@@ -871,6 +872,8 @@ function updateListSel() {
   $('#list-sel').innerHTML = `チェック ${sel.length}件　請求対象 <b>${yen(bill)}</b> <span class="muted">（支出 − 収入。振替は含めません）</span>
     <button id="list-chk-food" class="small secondary" ${listRows.some(isFoodNotSbux) ? '' : 'disabled'} title="カテゴリが食費の支出のうち、スターバックス以外だけにチェックを付けます">食費（スタバ以外）だけチェック</button>
     <button id="guest-new" class="small" ${billable.length && bill > 0 ? '' : 'disabled'}>ゲストページを作成</button>
+    ${listBill === 'unbilled' ? `<button id="list-mark-self" class="small secondary" ${billable.length ? '' : 'disabled'} title="請求しない取引を「自己負担」タブに移します">自己負担にする</button>` : ''}
+    ${listBill === 'self' ? `<button id="list-unself" class="small secondary" ${billable.length ? '' : 'disabled'}>未請求に戻す</button>` : ''}
     ${listBill === 'unbilled' ? `<button id="list-mark-billed" class="small secondary" ${billable.length ? '' : 'disabled'} title="ゲストページを使わずに請求した分などを、請求済として記録します">請求済にする</button>` : ''}
     ${listBill === 'billed' ? `<button id="list-mark-unbilled" class="small secondary" ${sel.length ? '' : 'disabled'}>未請求に戻す</button>` : ''}`;
   const all = $('#list-chk-all');
@@ -927,6 +930,17 @@ $('#list-pages').addEventListener('click', async e => {
     renderers.list();
   }
 });
+// 未請求 ⇄ 自己負担
+$('#list-sel').addEventListener('click', async e => {
+  const on = e.target.id === 'list-mark-self', off = e.target.id === 'list-unself';
+  if (!on && !off) return;
+  const list = listSelected().filter(t => billIs(t, on ? 'unbilled' : 'self'));
+  if (!list.length) return;
+  if (!confirm(`チェックした ${list.length}件（${yen(billOf(list))}）を${on ? '自己負担' : '未請求'}にしますか？`)) return;
+  for (const t of list) { if (on) t.selfPay = true; else delete t.selfPay; await saveTx(t); }
+  toast(`${list.length}件を${on ? '自己負担' : '未請求'}にしました`);
+  renderers.list();
+});
 // チェックした取引の請求済・未請求を手で切り替える（ゲストページを作る前に請求した分など）
 $('#list-sel').addEventListener('click', async e => {
   const on = e.target.id === 'list-mark-billed', off = e.target.id === 'list-mark-unbilled';
@@ -936,7 +950,7 @@ $('#list-sel').addEventListener('click', async e => {
   if (!confirm(`チェックした ${list.length}件（${yen(billOf(list))}）を${on ? '請求済' : '未請求'}にしますか？`)) return;
   const pid = 'm' + uid();
   for (const t of list) {
-    if (on) { t.billedAt = today(); t.billedTitle = '手動で請求済にした'; t.billedId = pid; } else { delete t.billedAt; delete t.billedTitle; delete t.billedId; }
+    if (on) { t.billedAt = today(); t.billedTitle = '手動で請求済にした'; t.billedId = pid; delete t.selfPay; } else { delete t.billedAt; delete t.billedTitle; delete t.billedId; }
     await saveTx(t);
   }
   toast(`${list.length}件を${on ? '請求済' : '未請求'}にしました`);
@@ -1105,7 +1119,7 @@ const Guest = {
     const url = new URL('guest.html', location.href).href.split('#')[0] + '#' + await packGuest(data);
     // 含めた取引を請求済として記録（取引一覧の「請求済」タブに出る）
     const pid = 'g' + uid();
-    for (const t of this.items) { t.billedAt = data.issued; t.billedTitle = data.title; t.billedId = pid; await saveTx(t); }
+    for (const t of this.items) { t.billedAt = data.issued; t.billedTitle = data.title; t.billedId = pid; delete t.selfPay; await saveTx(t); }
     // リンクと請求額はこの端末に控える（「請求済」タブの「ページを開く」用）
     const links = await DB.getMeta('guestPages', {}); links[pid] = { url, amount }; await DB.setMeta('guestPages', links);
     renderers.list();
@@ -1118,6 +1132,8 @@ const Guest = {
 };
 document.addEventListener('click', e => {
   if (e.target.id !== 'guest-new') return;
+  const self = listSelected().filter(t => !t.billedAt && t.selfPay && billable(t));
+  if (self.length && !confirm(`チェックした中に、自己負担にした取引が ${self.length}件（${yen(billOf(self))}）あります。\n外す場合は「キャンセル」を押して「未請求」タブから選んでください。\nこのまま含めますか？`)) return;
   const dup = listSelected().filter(t => t.billedAt && billable(t));
   if (dup.length && !confirm(`チェックした中に、請求済の取引が ${dup.length}件あります（${[...new Set(dup.map(t => `${t.billedAt.replace(/-/g, '/')}「${t.billedTitle || ''}」`))].join('、')}）。\n二重に請求しないよう、外す場合は「キャンセル」を押して「未請求」タブから選んでください。\nこのまま含めますか？（含めた取引は新しいページの請求済に移ります）`)) return;
   Guest.open();
