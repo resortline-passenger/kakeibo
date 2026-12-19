@@ -820,7 +820,7 @@ renderers.list = () => {
       const cls = isAdj(t) || t.kind === 'transfer' ? 'muted' : t.kind === 'income' ? 'inc' : 'exp';
       const ac = t.kind === 'transfer' ? `${esc(acctName(t.accountId))} → ${esc(acctName(t.toAccountId))}` : esc(acctName(t.accountId));
       const desc = [t.payee, t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : '', t.memo].filter(Boolean).map(esc).join(' / ');
-      return `<tr class="txrow"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}<br>${tsInfo(t).html}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${isAdj(t) ? '残高調整' : KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
+      return `<tr class="txrow${listUnchecked.has(t.id) ? '' : ' on'}" data-id="${t.id}"><td class="c-chk"><input type="checkbox" class="txchk" data-id="${t.id}" ${listUnchecked.has(t.id) ? '' : 'checked'} aria-label="請求に含める"></td><td class="c-date">${t.date}${normTime(t.time) ? ` <span class="muted">${normTime(t.time)}</span>` : ''}<br>${tsInfo(t).html}</td><td class="c-kind" data-meta="　${esc(acctName(t.accountId))}${t.category ? ' / ' + esc(t.category) : ''}">${isAdj(t) ? '残高調整' : KIND[t.kind]}<span class="badge">${SOURCE[t.source] || ''}</span></td>
         <td class="c-acct">${ac}</td><td class="c-cat">${esc(t.category || '')}</td><td class="c-desc">${desc || '<span class="muted">（内容なし）</span>'}</td><td class="num c-amt ${cls}">${sign}${yen(t.amount)}</td>
         <td class="c-file">${t.fileId ? `<button class="link" data-file="${t.fileId}" title="添付を表示">📎</button>` : ''}</td>
         <td class="c-ops"><button class="small secondary" data-edit="${t.id}">編集</button> <button class="small secondary" data-del="${t.id}">削除</button></td></tr>`;
@@ -832,10 +832,20 @@ function billOf(list) {
   return list.reduce((s, t) => s + (isAdj(t) ? 0 : t.kind === 'expense' ? t.amount : t.kind === 'income' ? -t.amount : 0), 0);
 }
 function listSelected() { return listRows.filter(t => !listUnchecked.has(t.id)); }
+// 食費（スターバックス以外）：カテゴリが食費の支出で、店名・メモ・支払い口座がスターバックスでないもの
+const SBUX = /スターバックス|スタバ|starbucks/i;
+const isFoodNotSbux = t => t.kind === 'expense' && !isAdj(t) && t.category === '食費'
+  && !SBUX.test(`${t.payee || ''} ${t.memo || ''} ${acctName(t.accountId)}`);
+// チェックの状態を画面に反映（行の色・チェックボックス）
+function syncListChecks() {
+  $$('#list-table tr.txrow').forEach(tr => { const on = !listUnchecked.has(tr.dataset.id); tr.classList.toggle('on', on); const c = $('.txchk', tr); if (c) c.checked = on; });
+  updateListSel();
+}
 function updateListSel() {
   const sel = listSelected(), billable = sel.filter(t => t.kind !== 'transfer' && !isAdj(t));
   const bill = billOf(sel);
   $('#list-sel').innerHTML = `チェック ${sel.length}件　請求対象 <b>${yen(bill)}</b> <span class="muted">（支出 − 収入。振替は含めません）</span>
+    <button id="list-chk-food" class="small secondary" ${listRows.some(isFoodNotSbux) ? '' : 'disabled'} title="カテゴリが食費の支出のうち、スターバックス以外だけにチェックを付けます">食費（スタバ以外）だけチェック</button>
     <button id="guest-new" class="small" ${billable.length && bill > 0 ? '' : 'disabled'}>ゲストページを作成</button>`;
   const all = $('#list-chk-all');
   if (all) { const on = sel.length; all.checked = on === listRows.length && on > 0; all.indeterminate = on > 0 && on < listRows.length; }
@@ -843,13 +853,28 @@ function updateListSel() {
 $('#list-table').addEventListener('change', e => {
   if (e.target.classList.contains('txchk')) {
     if (e.target.checked) listUnchecked.delete(e.target.dataset.id); else listUnchecked.add(e.target.dataset.id);
-    updateListSel();
+    syncListChecks();
   }
   if (e.target.id === 'list-chk-all') {
     listRows.forEach(t => e.target.checked ? listUnchecked.delete(t.id) : listUnchecked.add(t.id));
-    $$('#list-table .txchk').forEach(c => c.checked = e.target.checked);
-    updateListSel();
+    syncListChecks();
   }
+});
+// Gmailのように、行のどこをタップしてもチェックを切り替える（ボタン・リンク・チェックボックス自体は除く）
+$('#list-table').addEventListener('click', e => {
+  const tr = e.target.closest('tr.txrow');
+  if (!tr || e.target.closest('button, a, input, select, label')) return;
+  if (getSelection()?.toString()) return; // 文字を選択したときは切り替えない
+  const id = tr.dataset.id;
+  if (listUnchecked.has(id)) listUnchecked.delete(id); else listUnchecked.add(id);
+  syncListChecks();
+});
+$('#list-sel').addEventListener('click', e => {
+  if (e.target.id !== 'list-chk-food') return;
+  let n = 0;
+  listRows.forEach(t => { if (isFoodNotSbux(t)) { listUnchecked.delete(t.id); n++; } else listUnchecked.add(t.id); });
+  syncListChecks();
+  toast(`食費（スターバックス以外）${n}件にチェックを付けました`);
 });
 ['#list-month', '#list-account', '#list-cat', '#list-src'].forEach(s => $(s).addEventListener('change', renderers.list));
 $('#list-q').addEventListener('input', renderers.list);

@@ -159,6 +159,9 @@ form .row .dt input[type=time] { width: 7.5em; flex: none; }
 
 /* 取引一覧のチェック・ゲストページ */
 #list-table .c-chk { width: 28px; text-align: center; }
+#list-table tr.txrow { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+#list-table tr.txrow.on { background: #f2f7ff; }
+#list-table tr.txrow:hover { background: #e9f1fd; }
 #list-table .c-chk input { width: 18px; height: 18px; }
 @media (max-width: 720px) { #list-table .c-chk { grid-area: chk; align-self: center; padding-right: 6px; } }
 .selbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
@@ -235,3 +238,4 @@ table.assets .agroup th.num { text-align: right; }
 table.assets .asub td:first-child { padding-left: 1.5em; }
 table.assets .atotal th { border-top: 2px solid #d1d5db; font-size: 1.05em; }
 table.assets .atotal th.num { text-align: right; }
+#list-sel button { white-space: nowrap; }
