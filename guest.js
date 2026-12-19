@@ -94,7 +94,7 @@
       </table>
     </section>
     ${d.from ? `<p class="from">${esc(d.from)}</p>` : ''}
-    <p class="noprint"><button type="button" id="print">印刷・PDFで保存</button></p>
+    <p class="noprint actions"><button type="button" id="print">印刷・PDFで保存</button> <button type="button" id="csv">CSVで保存</button></p>
     <div id="lightbox" class="lightbox" hidden><img alt="レシート画像（拡大）"><button type="button" class="close" aria-label="閉じる">×</button></div>`;
 
   // 画像は開いたときに初めて読み込む。共有直後は画像の準備に数秒かかることがあるので少し待って読み直す
@@ -137,4 +137,24 @@
   lb.addEventListener('click', closeLb);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !lb.hidden) closeLb(); });
   document.getElementById('print').addEventListener('click', () => print());
+
+  // 内訳をCSVで保存（Excelで文字化けしないようBOM付きUTF-8・CRLF）。端末内で作るだけで、どこにも送らない
+  document.getElementById('csv').addEventListener('click', () => {
+    const cell = v => { let x = String(v ?? ''); if (/^[=+\-@\t\r]/.test(x)) x = "'" + x; return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; }; // 数式として実行されないよう先頭に'
+    const num = n => String(Math.round(Number(n) || 0)); // 金額は数値のまま（マイナスも計算できるように）
+    const head = ['日付', '時刻', '内容', ...(showCat ? ['区分'] : []), ...(showMemo ? ['メモ'] : []), '品名', '金額', ...(anyPart ? ['請求割合', '請求額'] : [])];
+    const rows = items.map(i => [i.d, i.t || '', i.p || '', ...(showCat ? [i.c || ''] : []), ...(showMemo ? [i.m || ''] : []), goods(i).join('・'),
+      { n: i.a }, ...(anyPart ? [`${q(i)}%`, { n: lineBill(i) }] : [])]);
+    const blank = head.length - (anyPart ? 3 : 1);
+    const foot = [['合計', ...Array(blank - 1).fill(''), { n: d.total }, ...(anyPart ? ['', ''] : [])]];
+    if (anyPart) foot.push(['請求対象（割合を反映）', ...Array(blank - 1).fill(''), '', '', { n: billed }]);
+    foot.push(['ご請求金額', ...Array(head.length - 2).fill(''), { n: d.amount }]);
+    const meta = [[d.title || 'ご請求'], ['発行日', d.issued || ''], ...(d.to ? [['宛先', `${d.to} 様`]] : []), ...(d.split > 1 ? [['人数で割る', d.split]] : []), []];
+    const text = '\uFEFF' + [...meta, head, ...rows, ...foot].map(r => r.map(v => (v && typeof v === 'object' ? num(v.n) : cell(v))).join(',')).join('\r\n') + '\r\n';
+    const name = `${(d.title || 'ご請求').replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 60)}_${d.issued || ''}.csv`;
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  });
 })();
