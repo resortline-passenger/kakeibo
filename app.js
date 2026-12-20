@@ -1627,6 +1627,17 @@ document.addEventListener('click', async e => {
 });
 
 // ---------- 取り込みプレビュー共通 ----------
+// チェックボックスのある表（class="rowpick"）：Gmailのように、行のどこを押してもその行のチェックを切り替える
+// （ボタン・リンク・入力欄・選択欄を押したとき、文字を選択したとき、見出しの行、押せないチェックボックスは除く）
+document.addEventListener('click', e => {
+  const tr = e.target.closest('table.rowpick tr');
+  if (!tr || tr.querySelector('th') || e.target.closest('button, a, input, select, textarea, label')) return;
+  if (getSelection()?.toString()) return;
+  const c = tr.querySelector('input[type="checkbox"]');
+  if (!c || c.disabled) return;
+  c.checked = !c.checked;
+  c.dispatchEvent(new Event('change', { bubbles: true }));
+});
 function importTable(container, rows, cols, onImport, { hideDup = false } = {}) {
   // rows: [{tx, dup, warn, cells:{...}}]
   // hideDup：登録済みの行は表に出さず、新規の行だけを表示する
@@ -1637,7 +1648,7 @@ function importTable(container, rows, cols, onImport, { hideDup = false } = {}) 
   container.innerHTML = `<div class="panel">
     <div class="toolbar"><b>${hideDup ? `新規 ${fresh}件` : `${rows.length}件中 新規 ${fresh}件`}</b>${hideDup ? (hidden ? `（取り込み済みの ${hidden}件は表示していません）` : '') : `（登録済み ${rows.length - fresh}件は灰色・自動で除外）`}
       <button class="doimport">チェックした取引を登録</button></div>
-    <div class="tablewrap"><table><tr><th><input type="checkbox" class="all" checked></th>${cols.map(c => `<th class="${c.num ? 'num' : ''}">${c.label}</th>`).join('')}<th>区分</th><th>口座</th><th>カテゴリ</th></tr>
+    <div class="tablewrap"><table class="rowpick"><tr><th><input type="checkbox" class="all" checked></th>${cols.map(c => `<th class="${c.num ? 'num' : ''}">${c.label}</th>`).join('')}<th>区分</th><th>口座</th><th>カテゴリ</th></tr>
     ${rows.map((r, i) => `<tr class="${r.dup ? 'dup' : ''} ${r.warn ? 'warn' : ''}" data-i="${i}">
       <td><input type="checkbox" class="pick" ${r.dup ? 'disabled' : r.uncheck ? '' : 'checked'}></td>
       ${cols.map(c => `<td class="${c.num ? 'num' : ''}">${c.render(r)}</td>`).join('')}

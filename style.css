@@ -159,6 +159,9 @@ form .row .dt input[type=time] { width: 7.5em; flex: none; }
 
 /* 取引一覧のチェック・ゲストページ */
 #list-table .c-chk { width: 28px; text-align: center; }
+table.rowpick tr:has(td input[type="checkbox"]:not(:disabled)) { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+table.rowpick tr:has(td input[type="checkbox"]:checked) { background: #f2f7ff; }
+table.rowpick tr:has(td input[type="checkbox"]:not(:disabled)):hover { background: #e9f1fd; }
 .billtabs { display: flex; border-bottom: 1px solid var(--line); margin: 4px 0 10px; }
 .billtabs button { background: none; color: var(--muted); border: none; border-bottom: 3px solid transparent; border-radius: 0; padding: 8px 16px; font-size: 15px; }
 .billtabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
