@@ -1627,11 +1627,15 @@ document.addEventListener('click', async e => {
 });
 
 // ---------- 取り込みプレビュー共通 ----------
-function importTable(container, rows, cols, onImport) {
+function importTable(container, rows, cols, onImport, { hideDup = false } = {}) {
   // rows: [{tx, dup, warn, cells:{...}}]
+  // hideDup：登録済みの行は表に出さず、新規の行だけを表示する
+  const hidden = hideDup ? rows.filter(r => r.dup).length : 0;
+  if (hideDup) rows = rows.filter(r => !r.dup);
+  if (hideDup && !rows.length) { container.innerHTML = `<div class="alert okbox">新しい履歴はありません（${hidden}件はすべて取り込み済みです）。</div>`; return; }
   const fresh = rows.filter(r => !r.dup).length;
   container.innerHTML = `<div class="panel">
-    <div class="toolbar"><b>${rows.length}件中 新規 ${fresh}件</b>（登録済み ${rows.length - fresh}件は灰色・自動で除外）
+    <div class="toolbar"><b>${hideDup ? `新規 ${fresh}件` : `${rows.length}件中 新規 ${fresh}件`}</b>${hideDup ? (hidden ? `（取り込み済みの ${hidden}件は表示していません）` : '') : `（登録済み ${rows.length - fresh}件は灰色・自動で除外）`}
       <button class="doimport">チェックした取引を登録</button></div>
     <div class="tablewrap"><table><tr><th><input type="checkbox" class="all" checked></th>${cols.map(c => `<th class="${c.num ? 'num' : ''}">${c.label}</th>`).join('')}<th>区分</th><th>口座</th><th>カテゴリ</th></tr>
     ${rows.map((r, i) => `<tr class="${r.dup ? 'dup' : ''} ${r.warn ? 'warn' : ''}" data-i="${i}">
@@ -2077,7 +2081,7 @@ function suicaRun(text, parsed) {
       ${ok ? '— 一致しています。' : `— 差額 ${yen(last.balance - book)}。開始残高の設定や、取り込み前の履歴・未登録の取引がないか確認してください。<button class="link" data-goto="accounts">残高照合へ</button>`}</div>`;
     $('#suica-text').value = '';
     drawMonths('transit'); renderTransit(); renderSuicaHist(); // 上の交通費とSuicaの履歴にすぐ反映
-  });
+  }, { hideDup: true }); // 取り込み済みの行は出さず、新しい履歴だけを確認する
 }
 $('#suica-parse').addEventListener('click', () => suicaRun($('#suica-text').value));
 $('#suica-file').addEventListener('change', async e => {
