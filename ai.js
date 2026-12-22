@@ -1,6 +1,7 @@
 // ===== 自宅PCのLLM（Ollama）によるレシート解析 =====
 // レシート画像は自宅PCで動くAIモデルが読み取るため、外部のAIサービスには送信しません。
-// 接続先の設定はこの端末のブラウザ内だけに保存します（解析するPCで設定）。
+// 接続先の設定はこの端末のブラウザ内だけに保存します。
+// PCではOllamaに直接、スマホではTailscale経由でPCの中継（tools/llm-relay.mjs）につなぎます。
 const AI = (() => {
   const CFG_KEY = 'kakeibo-ollama';
   const DEFAULTS = { url: 'http://localhost:11434', model: 'qwen2.5vl:7b' };
@@ -8,6 +9,14 @@ const AI = (() => {
   const cfg = () => { try { return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(CFG_KEY)) || {}) }; } catch { return { ...DEFAULTS }; } };
   const setCfg = c => localStorage.setItem(CFG_KEY, JSON.stringify({ url: c.url.replace(/\/+$/, ''), model: c.model, enabled: !!c.enabled }));
   const configured = () => !!(JSON.parse(localStorage.getItem(CFG_KEY) || 'null')?.enabled);
+
+  // スマホなど、別の端末からTailscale経由で自宅PCにつなぐ設定か
+  const remote = () => !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(cfg().url);
+  // 使える接続先：この端末の中か、Tailscaleの自分の端末だけ。問題があれば説明を返す
+  const urlError = url => /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/*$/.test(url) || /^https:\/\/[\w-]+(\.[\w-]+)*\.ts\.net(:\d+)?\/*$/i.test(url) ? ''
+    : 'URLの形が違います。PCでは http://localhost:11434、スマホではPCの設定で表示された https://….ts.net を入れてください';
+  // 接続できるかをすぐ確かめる（PCがスリープ中だと、長く待たされるため）
+  const ping = () => fetch(cfg().url + '/api/version', { signal: AbortSignal.timeout(12000) }).then(r => r.ok, () => false);
 
   function schema(categories) {
     return {
@@ -52,26 +61,32 @@ const AI = (() => {
 
   async function call(path, body) {
     const { url } = cfg();
+    if (urlError(url)) throw new Error('自宅PCのAIに接続できません。' + urlError(url));
     let res;
     for (let attempt = 1; ; attempt++) {
       try {
-        res = await fetch(url + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
-        break;
+        res = await fetch(url + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { signal: AbortSignal.timeout(12000) });
+        if (!res.ok) break;
+        const j = await res.json(); // 受け取りの途中で切れた場合もやり直す
+        if (j.error) throw Object.assign(new Error(`自宅PCのAIでエラーが発生しました：${String(j.error).slice(0, 120)}`), { fromAI: true });
+        return j;
       } catch (err) {
+        if (err.fromAI) throw err;
         console.warn('Ollama fetch failed', path, attempt, err);
         // Ollamaにはつながるのに途中で切れた場合（モデル読み込み中など）は、少し待ってやり直す
-        const alive = body && await fetch(url + '/api/version').then(r => r.ok, () => false);
+        const alive = body && await ping();
         if (alive && attempt < 3) { await new Promise(r => setTimeout(r, 2000)); continue; }
         if (alive) throw new Error('解析の途中でOllamaとの通信が切れました（Ollamaには接続できています）。もう一度「AI解析スタート」を押してください');
+        if (remote()) throw new Error('自宅PCに接続できません。PCの電源が入っているか（スリープしていないか）、このスマホとPCの両方でTailscaleがオンになっているか確認してください');
         throw new Error(`自宅PCのOllama（${url}）に接続できません。Ollamaが起動しているか、接続を許可する設定（OLLAMA_ORIGINS）がされているか、ブラウザで「ローカルネットワークへのアクセス」を許可しているか（アドレスバー左のアイコン → サイトの設定）確認してください`);
       }
     }
     if (!res.ok) {
       const t = await res.text().catch(() => '');
       if (res.status === 404 && /model/i.test(t)) throw new Error(`モデル「${cfg().model}」がPCに入っていません（ollama pull ${cfg().model}）`);
+      if (res.status === 502 && remote()) throw new Error('自宅PCのAIに接続できません。PCには届きましたが、PCのOllamaか中継が動いていません');
       throw new Error(`Ollamaでエラーが発生しました（${res.status}）${t.slice(0, 120)}`);
     }
-    return res.json();
   }
 
   // 接続テスト：Ollamaにつながるか、モデルが入っているか
@@ -199,7 +214,10 @@ const AI = (() => {
   }
 
   // 解析の前にモデルをGPUに読み込んでおく（初回は20秒ほどかかる）
-  async function warm() { await call('/api/generate', { model: cfg().model, keep_alive: '15m' }); }
+  async function warm() {
+    if (remote()) await call('/api/version');
+    await call('/api/generate', { model: cfg().model, keep_alive: '15m' });
+  }
 
   // blob: 画像またはPDF
   async function analyze(blob, type, categories) {
@@ -236,5 +254,5 @@ const AI = (() => {
     return out.map(g => String(g || '').trim().slice(0, 20));
   }
 
-  return { DEFAULTS, cfg, setCfg, configured, test, warm, analyze, genres, split, findPapers };
+  return { DEFAULTS, cfg, setCfg, configured, remote, urlError, test, warm, analyze, genres, split, findPapers };
 })();

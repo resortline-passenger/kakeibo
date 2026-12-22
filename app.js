@@ -1442,8 +1442,8 @@ const AIBox = {
     box.innerHTML = `<div class="panel">
       <h2>未解析の箱 <span class="badge">${waiting.length}枚</span></h2>
       <p class="hint">${can
-        ? `「AI解析スタート」を押すと、このPCのAI（${esc(AI.cfg().model)}）がまとめて読み取ります。レシート画像は外部のAIサービスには送られません。`
-        : 'ここに溜めたレシートはGoogleドライブ経由で自宅PCに届きます。自宅PCでこの会計簿を開き「AI解析スタート」を押してください。結果はこの端末にも同期されます。'}</p>
+        ? `「AI解析スタート」を押すと、${AI.remote() ? '自宅PC' : 'このPC'}のAI（${esc(AI.cfg().model)}）がまとめて読み取ります。${AI.remote() ? '終わるまでこの画面を開いたままにしてください。' : ''}レシート画像は外部のAIサービスには送られません。`
+        : 'ここに溜めたレシートはGoogleドライブ経由で自宅PCに届きます。自宅PCでこの会計簿を開き「AI解析スタート」を押してください。結果はこの端末にも同期されます。「設定」の「AI読み取り」で準備すると、この端末からも解析できます。'}</p>
       ${!synced ? '<p class="ng">⚠ Googleドライブ同期が未設定のため、この箱は他の端末に届きません（設定画面で接続してください）。</p>' : ''}
       <div class="pgrid">${waiting.map((p, i) => `<div class="pitem" data-id="${p.id}">
         ${p.type === 'application/pdf' ? '<div class="pdfthumb">PDF</div>' : thumbs[i] ? `<img src="${thumbs[i]}" alt="">` : '<div class="pdfthumb" title="他の端末で撮影（ドライブに保存済み）">☁</div>'}
@@ -1460,6 +1460,8 @@ const AIBox = {
   async start() {
     if (this.running || !AI.configured()) return;
     this.running = true;
+    // スマホの画面が消えると通信が止まるので、解析中は画面をつけたままにする（対応していない端末では何もしない）
+    const wake = await navigator.wakeLock?.request('screen').catch(() => null);
     const queue = (await DB.all('pending')).filter(p => p.status !== 'done').sort((a, b) => a.addedAt - b.addedAt);
     queue.forEach(p => this.analyzing.add(p.id));
     this.render();
@@ -1499,6 +1501,7 @@ const AIBox = {
       this.render();
     }
     this.running = false;
+    wake?.release().catch(() => {});
     this.render();
     toast(fatal ? fatal : `AI解析が終わりました（成功 ${ok}枚${ng ? `・失敗 ${ng}枚` : ''}）。内容を確認して登録してください`);
   },
@@ -2468,11 +2471,14 @@ renderers.ai = async () => {
   $('#ai-enabled').checked = AI.configured();
   $('#ai-url').value = c.url;
   $('#ai-model').value = c.model;
-  $('#ai-status').innerHTML = AI.configured() ? '<span class="ok">この端末でAI解析します</span>' : 'この端末では解析しません（レシートを溜めるだけ）';
+  $('#ai-status').innerHTML = AI.configured() ? `<span class="ok">${AI.remote() ? 'この端末から自宅PCのAIで解析します' : 'この端末でAI解析します'}</span>` : 'この端末では解析しません（レシートを溜めるだけ）';
 };
 const aiForm = () => ({ url: $('#ai-url').value.trim() || AI.DEFAULTS.url, model: $('#ai-model').value.trim() || AI.DEFAULTS.model, enabled: $('#ai-enabled').checked });
-$('#ai-save').addEventListener('click', () => { AI.setCfg(aiForm()); renderers.ai(); toast('自宅PCのAI設定を保存しました'); });
+// URLの形を確かめてから保存する
+const aiCheck = () => { const e = AI.urlError(aiForm().url); if (e) $('#ai-status').innerHTML = `<span class="ng">${esc(e)}</span>`; return !e; };
+$('#ai-save').addEventListener('click', () => { if (!aiCheck()) return; AI.setCfg(aiForm()); renderers.ai(); toast('自宅PCのAI設定を保存しました'); });
 $('#ai-test').addEventListener('click', async () => {
+  if (!aiCheck()) return;
   AI.setCfg(aiForm());
   $('#ai-status').textContent = '接続を確認中…';
   try { $('#ai-status').innerHTML = `<span class="ok">${esc(await AI.test())}</span>`; }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <!-- 読み込み・通信できる相手を限定（万一おかしなコードが紛れ込んでも外部にデータを送れないように） -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://accounts.google.com/gsi/client; worker-src 'self' blob:; connect-src 'self' https://www.googleapis.com https://sheets.googleapis.com https://accounts.google.com/gsi/ https://cdnjs.cloudflare.com http://localhost:* http://127.0.0.1:*; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://accounts.google.com/gsi/client; worker-src 'self' blob:; connect-src 'self' https://www.googleapis.com https://sheets.googleapis.com https://accounts.google.com/gsi/ https://cdnjs.cloudflare.com http://localhost:* http://127.0.0.1:* https://*.ts.net; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#2563eb">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -233,11 +233,11 @@
     </div>
     <div class="panel" id="ai-panel">
       <h2>AI読み取り（自宅PC）</h2>
-      <p class="hint">レシートは「未解析の箱」に溜まり、Googleドライブ経由で自宅PCに届きます。自宅PCで動くAI（Ollama）がまとめて読み取り、結果はスマホにも同期されます。レシート画像は自分のGoogleドライブと自宅PC以外には送られません。</p>
-      <h3>この端末でAI解析する（自宅PCのみ）</h3>
-      <label class="check"><input type="checkbox" id="ai-enabled"> この端末でAI解析する（Ollamaが入っているPCでだけオン）</label>
+      <p class="hint">レシートは「未解析の箱」に溜まり、Googleドライブ経由で自宅PCに届きます。自宅PCで動くAI（Ollama）がまとめて読み取り、結果はスマホにも同期されます。下の設定をすると、スマホの「AI解析スタート」からも自宅PCのAIを動かせます。レシート画像は自分のGoogleドライブと自宅PC以外には送られません。</p>
+      <h3>この端末から解析を始める</h3>
+      <label class="check"><input type="checkbox" id="ai-enabled"> この端末に「AI解析スタート」ボタンを出す（読み取りは自宅PCのAIが行います）</label>
       <div class="toolbar">
-        <label style="flex:1 1 240px">OllamaのURL <input id="ai-url" style="width:100%" placeholder="http://localhost:11434"></label>
+        <label style="flex:1 1 240px">自宅PCのAIのURL <input id="ai-url" type="url" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:100%" placeholder="PC：http://localhost:11434　スマホ：https://….ts.net"></label>
         <label style="flex:1 1 160px">モデル <input id="ai-model" style="width:100%" placeholder="qwen2.5vl:7b"></label>
       </div>
       <div class="toolbar">
@@ -250,9 +250,17 @@
           <li><a href="https://ollama.com/download" target="_blank" rel="noopener">Ollama</a> をインストール</li>
           <li>コマンドで <code>ollama pull qwen2.5vl:7b</code> を実行してモデルを入れる（約6GB）</li>
           <li>公開版（github.io）から使う場合は、環境変数 <code>OLLAMA_ORIGINS</code> に <code>https://resortline-passenger.github.io</code> を設定してOllamaを再起動</li>
-          <li>この画面で「この端末でAI解析する」をオンにして「接続テスト」</li>
+          <li>この画面の「AI解析スタート」ボタンを出す設定をオンにして「接続テスト」</li>
         </ol>
         <p>ブラウザから「ローカルネットワークへのアクセス」の許可を求められたら許可してください。</p>
+      </details>
+      <details class="hint"><summary>スマホから解析する準備（最初に1回だけ）</summary>
+        <ol>
+          <li>PCとスマホの両方に <a href="https://tailscale.com/download" target="_blank" rel="noopener">Tailscale</a>（個人利用は無料）を入れ、同じアカウントでログイン</li>
+          <li>PCで、会計簿のフォルダの <code>tools/llm-relay-setup.ps1</code> を実行（最後にスマホ用のURLが表示されます）</li>
+          <li>スマホのこの画面で、設定をオンにしてそのURLを入れ、「接続テスト」</li>
+        </ol>
+        <p>解析するときは、PCの電源が入っていて（スリープ中は不可）、スマホのTailscaleがオンになっている必要があります。</p>
       </details>
     </div>
     <div class="panel" id="sync-panel">
