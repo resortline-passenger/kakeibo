@@ -256,3 +256,25 @@ table.assets .atotal th { border-top: 2px solid #d1d5db; font-size: 1.05em; }
 table.assets .atotal th.num { text-align: right; }
 #list-sel button { white-space: nowrap; }
 .btn.small { padding: 2px 8px; font-size: 13px; text-decoration: none; }
+/* スマホ：入力欄とボタンの高さ・幅をそろえる */
+@media (max-width: 720px) {
+  .toolbar { align-items: flex-end; }
+  .toolbar > button, .toolbar > .btn, .toolbar > label:not(.inline) > select, .toolbar > label:not(.inline) > input:not([type=checkbox]) { min-height: 44px; margin: 0; }
+  .toolbar > .btn { display: inline-flex; align-items: center; justify-content: center; }
+  .toolbar > label, .toolbar > label > select, .toolbar > label > input { max-width: 100%; }
+  .toolbar.pick > label:not(.btn):not(.inline) { flex: 1 1 0; min-width: 0; }
+  .toolbar.pick > .btn { flex: none; }
+  .toolbar.pick > .inline { flex: 1 1 100%; white-space: normal; }
+  .toolbar.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .toolbar.pair > label > select, .toolbar.pair > label > input { width: 100%; }
+  .toolbar.pair > button { padding: 6px 4px; font-size: 14px; }
+  #list-sel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  #list-sel .sel-t { grid-column: 1 / -1; }
+  #list-sel button { min-height: 40px; margin: 0; padding: 6px 4px; }
+  /* 取引一覧：長い口座名・カテゴリがあっても、金額が画面の外に出ないようにする */
+  #list-table, #list-table tbody { display: block; width: 100%; }
+  #list-table tr.txrow { grid-template-columns: auto minmax(0, 1fr) auto; }
+  #list-table .c-desc { overflow-wrap: anywhere; }
+  #list-table .c-kind { white-space: normal; }
+  #list-table .c-amt { white-space: nowrap; }
+}

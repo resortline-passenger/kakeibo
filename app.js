@@ -890,8 +890,8 @@ function syncListChecks() {
 function updateListSel() {
   const sel = listSelected(), billable = sel.filter(t => t.kind !== 'transfer' && !isAdj(t));
   const bill = billOf(sel);
-  $('#list-sel').innerHTML = `チェック ${sel.length}件　請求対象 <b>${yen(bill)}</b> <span class="muted">（支出 − 収入。振替は含めません）</span>
-    <button id="list-chk-food" class="small secondary" ${listRows.some(isFoodNotSbux) ? '' : 'disabled'} title="カテゴリが食費の支出のうち、スターバックス以外だけにチェックを付けます">食費（スタバ以外）だけチェック</button>
+  $('#list-sel').innerHTML = `<span class="sel-t">チェック ${sel.length}件　請求対象 <b>${yen(bill)}</b> <span class="muted">（支出 − 収入。振替は含めません）</span></span>
+    <button id="list-chk-food" class="small secondary" ${listRows.some(isFoodNotSbux) ? '' : 'disabled'} title="カテゴリが食費の支出のうち、スターバックス以外だけにチェックを付けます">食費だけ（スタバ以外）</button>
     <button id="guest-new" class="small" ${billable.length && bill > 0 ? '' : 'disabled'}>ゲストページを作成</button>
     ${listBill === 'unbilled' ? `<button id="list-mark-self" class="small secondary" ${billable.length ? '' : 'disabled'} title="請求しない取引を「自己負担」タブに移します">自己負担にする</button>` : ''}
     ${listBill === 'self' ? `<button id="list-unself" class="small secondary" ${billable.length ? '' : 'disabled'}>未請求に戻す</button>` : ''}

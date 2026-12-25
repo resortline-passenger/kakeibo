@@ -59,7 +59,7 @@
       <button type="button" role="tab" data-bill="billed">請求済</button>
     </div>
     <div id="list-pages" class="pages" hidden></div>
-    <div class="toolbar">
+    <div class="toolbar pair">
       <label>口座 <select id="list-account"></select></label>
       <label>カテゴリ <select id="list-cat"></select></label>
       <label>入力元 <select id="list-src"></select></label>
@@ -118,7 +118,7 @@
     <div class="panel">
       <h2>銀行明細（CSV・PDF）</h2>
       <p class="hint">銀行のWebサイトの入出金明細からダウンロードしたCSV（三井住友銀行など）またはPDF（PayPay銀行の「取引明細照会」など）を選んでください。見出しに日付・出金・入金・残高がある形式に対応しています。帳簿と照らし合わせて「登録済み」「口座間・電子マネーとの資金移動」「カードの引き落とし」「払い戻し」「帳簿に無い入出金（登録漏れ）」に分けます。同じCSVや期間が重なるCSVを何度取り込んでも二重登録になりません。</p>
-      <div class="toolbar">
+      <div class="toolbar pick">
         <label>口座 <select id="bank-acct"></select></label>
         <label class="btn">CSV・PDFを選ぶ<input type="file" id="bank-file" accept=".csv,text/csv,.pdf,application/pdf" hidden></label>
         <label class="inline"><input type="checkbox" id="bank-bal" checked> 明細の残高も「口座・照合」に記録する</label>
