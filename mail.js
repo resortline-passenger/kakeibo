@@ -69,6 +69,23 @@ function pairCancels(rows) {
   }
 }
 
+// 複数のアカウントの表を1つにまとめる。同じ通知が両方の表にあれば（転送・メールの引っ越し）1件とする
+// 1つの表の中の同じ内容の行は、別々の利用なのでそのまま残す
+async function mergeMailLists(lists) {
+  const known = extIds(), tomb = (await DB.getMeta('tombstones', {})).tx || {}, out = [], groups = new Map();
+  for (const l of lists) {
+    const nth = new Map();
+    for (const r of l) {
+      const same = [r.src, r.kind, r.date, r.time, r.amount, r.desc, r.card, r.appr].join('|'), n = nth.get(same) || 0;
+      nth.set(same, n + 1);
+      const k = `${same}#${n}`, g = groups.get(k);
+      if (!g) { groups.set(k, r); out.push(r); }
+      else if (known.has(r.key) || tomb[r.key.replace(/:/g, '_')]) g.key = r.key; // 登録に使った方のメールを、この通知の番号にする
+    }
+  }
+  return out.sort((a, b) => a.at.localeCompare(b.at) || (a.kind === '取消') - (b.kind === '取消'));
+}
+
 let mailBusy = false, mailRows = null;
 async function mailApply(rows) {
   const out = { add: [], move: [], link: 0, cancel: 0, hold: [], plan: [], ask: [], cards: new Map() };
@@ -230,10 +247,8 @@ async function mailRun({ interactive = false } = {}) {
     if (!mine.length && others.length) { status(''); askShare(); return; }
     if (!f.length) { status(`「${esc(c.sheet)}」というスプレッドシートが見つかりません。スクリプトの setup を実行したか確かめてください。`); return; }
     const tables = await Promise.all(mine.map(async x => Parsers.csv(String(await Drive.sheetCsv(x.id)).replace(/^\uFEFF/, ''))));
-    const head = tables.find(t => parseMailSheet(t));
-    const at = t => t.findIndex(r => r.includes('発信元') && r.includes('メールID'));
-    // 見出しの順が同じ表だけをつなげて、日時順に1つの表として照合する
-    const rows = head && parseMailSheet([head[at(head)], ...tables.filter(t => at(t) >= 0 && t[at(t)].join() === head[at(head)].join()).flatMap(t => t.slice(at(t) + 1))]);
+    const lists = tables.map(parseMailSheet).filter(Boolean);
+    const rows = lists.length ? await mergeMailLists(lists) : null;
     if (!rows) { status(`「${esc(c.sheet)}」の1枚目のシートの形が違います（「発信元」「メールID」の見出しが必要です）。`); return; }
     await mailProcess(rows);
     askShare();
