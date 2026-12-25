@@ -143,6 +143,16 @@
       </div>
       <div id="mail-status" class="small"></div>
     </div>
+    <div class="panel">
+      <h2>取り込んだ通知の履歴</h2>
+      <input type="hidden" id="mail-month">
+      <div class="monthchips" id="mail-months" role="group" aria-label="月"></div>
+      <div class="toolbar">
+        <label>発信元 <select id="mail-src"><option value="">すべて</option><option value="jcb">JCB</option><option value="debit">三井住友カード（デビット）</option><option value="smbc">三井住友銀行</option><option value="ppbank">PayPay銀行</option></select></label>
+        <span id="mail-hist-info" class="small muted"></span>
+      </div>
+      <div class="tablewrap"><table id="mail-hist"></table></div>
+    </div>
   </section>
 
   <!-- 交通費・Suica -->
