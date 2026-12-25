@@ -261,6 +261,15 @@ const Drive = (() => {
     });
     return (await (await req(`${API}?${q}`)).json()).files || [];
   }
+  // ほかのアカウントから共有されたスプレッドシート（新しい順）。共有直後は名前の検索に出ないことがあるので、一覧から探す
+  async function sharedSheets() {
+    const q = new URLSearchParams({
+      q: "sharedWithMe=true and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false",
+      fields: 'files(id,name,modifiedTime,ownedByMe,owners(emailAddress))', orderBy: 'sharedWithMeTime desc', pageSize: '100', spaces: 'drive',
+    });
+    return (await (await req(`${API}?${q}`)).json()).files || [];
+  }
+  const sheetInfo = async id => (await req(`${API}/${encodeURIComponent(id)}?fields=id,name,mimeType,ownedByMe,owners(emailAddress)`)).json();
   // スプレッドシートの指定したタブの中身（Google Sheets API。読むだけ）
   async function sheetValues(id, tab) {
     const token = tokenValid();
@@ -279,7 +288,7 @@ const Drive = (() => {
   const sheetCsv = async id => (await req(`${API}/${id}/export?mimeType=text/csv`)).text();
   const update = (id, blob) => req(`${UP}/${id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': blob.type }, body: blob });
   const remove = id => req(`${API}/${id}`, { method: 'DELETE' });
-  return { init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, canShare, canRead, findSheets, sheetCsv, sheetValues, list, download, create, update, remove, guestFolder, shareFile, sharedExists, removeAllShared };
+  return { init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, canShare, canRead, findSheets, sharedSheets, sheetInfo, sheetCsv, sheetValues, list, download, create, update, remove, guestFolder, shareFile, sharedExists, removeAllShared };
 })();
 
 // ---------- 同期の実行 ----------

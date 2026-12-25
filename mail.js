@@ -240,12 +240,16 @@ async function mailRun({ interactive = false } = {}) {
     const c = mailCfg();
     if (!interactive && (!c.auto || !driveClient || !Drive.canRead() || !Drive.tokenValid() || Date.now() - (c.last || 0) < 10 * 60000)) return;
     status('通知メールの表を確認しています…');
-    const files = await Drive.findSheets(c.sheet), f = files.filter(x => x.name === c.sheet);
+    // 名前の検索・共有された表の一覧・URLで指定した表 を合わせる（同じ表は1つに）
+    const [byName, shared, byUrl] = await Promise.all([Drive.findSheets(c.sheet), Drive.sharedSheets(),
+      Promise.all((c.ids || []).map(id => Drive.sheetInfo(id).then(x => ({ ...x, picked: true }), err => { if (err.auth) throw err; return null; })))]);
+    const f = [...new Map([...byName, ...shared, ...byUrl.filter(Boolean)].filter(x => x.picked || x.name === c.sheet).map(x => [x.id, x])).values()];
     // 別のアカウントから共有された表は、中身を帳簿に入れてよいか1回だけ確かめる（知らない人が同じ名前の表を共有してきても読まない）
     const mine = f.filter(x => x.ownedByMe || (c.trust || []).includes(x.id)), others = f.filter(x => !mine.includes(x));
     const askShare = () => others.length && $('#mail-status')?.insertAdjacentHTML('beforeend', others.map(x => `<div class="alert warn">別のアカウント（${esc(x.owners?.[0]?.emailAddress || '不明')}）から「${esc(x.name)}」が共有されています。自分のもう1つのアカウントなら、読み込みを許可してください。 <button class="small mail-trust" data-id="${esc(x.id)}">この表も読む</button></div>`).join(''));
     if (!mine.length && others.length) { status(''); askShare(); return; }
-    if (!f.length) { status(`「${esc(c.sheet)}」というスプレッドシートが見つかりません。スクリプトの setup を実行したか確かめてください。`); return; }
+    if (!f.length) { status(`「${esc(c.sheet)}」というスプレッドシートが見つかりません。別のアカウントで作った表は、このアプリの同期で使うアカウントに共有してください。共有済みなら、表のURLを貼ると直接読みます。
+        <div class="toolbar"><input id="mail-url" placeholder="https://docs.google.com/spreadsheets/d/…" style="width:22em;max-width:100%"><button class="mail-url">この表を読む</button></div>`); return; }
     const tables = await Promise.all(mine.map(async x => Parsers.csv(String(await Drive.sheetCsv(x.id)).replace(/^\uFEFF/, ''))));
     const lists = tables.map(parseMailSheet).filter(Boolean);
     const rows = lists.length ? await mergeMailLists(lists) : null;
@@ -279,6 +283,13 @@ $('#mail-status').addEventListener('click', async e => {
   if (e.target.classList.contains('mail-amt')) {
     const d = e.target.dataset;
     return openEntry({ kind: d.kind, date: d.date, time: d.time, accountId: bankFor('三井住友銀行'), category: d.kind === 'income' ? '受取' : '送金', payee: d.kind === 'income' ? '振込入金' : '振込', source: 'manual' }, { manual: true });
+  }
+  if (e.target.classList.contains('mail-url')) {
+    const id = ($('#mail-url').value.match(/\/d\/([\w-]{20,})/) || [])[1];
+    if (!id) return toast('スプレッドシートのURL（/d/ を含むもの）を貼ってください');
+    const c = mailCfg(); // 自分でURLを貼った表は、読み込みを許可したものとする
+    mailSetCfg({ ids: [...new Set([...(c.ids || []), id])], trust: [...new Set([...(c.trust || []), id])] });
+    return mailRun({ interactive: true });
   }
   if (e.target.classList.contains('mail-trust')) {
     mailSetCfg({ trust: [...new Set([...(mailCfg().trust || []), e.target.dataset.id])] });
