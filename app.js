@@ -1662,6 +1662,13 @@ document.addEventListener('click', e => {
   c.checked = !c.checked;
   c.dispatchEvent(new Event('change', { bubbles: true }));
 });
+// スマホで表を1件ずつの縦並びにするとき（class="stack"）、各欄の見出しを付ける
+function stackTable(table) {
+  if (!table) return;
+  const heads = $$('tr:first-child th', table).map(th => th.textContent.trim());
+  if (!heads.length) return;
+  $$('tr', table).forEach(tr => { if (!tr.querySelector('th')) [...tr.children].forEach((td, i) => { if (heads[i]) td.dataset.l = heads[i]; }); });
+}
 function importTable(container, rows, cols, onImport, { hideDup = false } = {}) {
   // rows: [{tx, dup, warn, cells:{...}}]
   // hideDup：登録済みの行は表に出さず、新規の行だけを表示する
@@ -1672,7 +1679,7 @@ function importTable(container, rows, cols, onImport, { hideDup = false } = {}) 
   container.innerHTML = `<div class="panel">
     <div class="toolbar"><b>${hideDup ? `新規 ${fresh}件` : `${rows.length}件中 新規 ${fresh}件`}</b>${hideDup ? (hidden ? `（取り込み済みの ${hidden}件は表示していません）` : '') : `（登録済み ${rows.length - fresh}件は灰色・自動で除外）`}
       <button class="doimport">チェックした取引を登録</button></div>
-    <div class="tablewrap"><table class="rowpick"><tr><th><input type="checkbox" class="all" checked></th>${cols.map(c => `<th class="${c.num ? 'num' : ''}">${c.label}</th>`).join('')}<th>区分</th><th>口座</th><th>カテゴリ</th></tr>
+    <div class="tablewrap"><table class="rowpick stack pickstack"><tr><th><input type="checkbox" class="all" checked></th>${cols.map(c => `<th class="${c.num ? 'num' : ''}">${c.label}</th>`).join('')}<th>区分</th><th>口座</th><th>カテゴリ</th></tr>
     ${rows.map((r, i) => `<tr class="${r.dup ? 'dup' : ''} ${r.warn ? 'warn' : ''}" data-i="${i}">
       <td><input type="checkbox" class="pick" ${r.dup ? 'disabled' : r.uncheck ? '' : 'checked'}></td>
       ${cols.map(c => `<td class="${c.num ? 'num' : ''}">${c.render(r)}</td>`).join('')}
@@ -1687,6 +1694,7 @@ function importTable(container, rows, cols, onImport, { hideDup = false } = {}) 
     $('.cat', tr).innerHTML = k === 'transfer' ? '' : `<select class="c">${catOptions(k, r.tx.category)}</select>`;
   };
   $$('tr[data-i]', container).forEach(syncRow);
+  stackTable($('table.stack', container));
   container.addEventListener('change', e => {
     const tr = e.target.closest('tr[data-i]');
     if (e.target.classList.contains('all')) return $$('.pick:not(:disabled)', container).forEach(c => c.checked = e.target.checked);
@@ -2444,6 +2452,7 @@ renderers.accounts = () => {
         <td class="num"><input class="ini amt" value="${a.initial}" inputmode="numeric"></td><td class="num">${yen(balanceOf(a.id))}</td><td>${n}</td>
         <td>${a.type === 'card' ? '<button class="small secondary splitacct">2枚に分ける</button> ' : ''}${n ? '' : '<button class="small secondary delacct">削除</button>'}</td></tr>`;
     }).join('');
+  stackTable($('#bal-table')); stackTable($('#acct-table'));
 };
 $('#recon-table').addEventListener('input', e => {
   const tr = e.target.closest('tr[data-id]'); if (!tr || !e.target.classList.contains('actual')) return;

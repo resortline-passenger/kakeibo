@@ -258,23 +258,98 @@ table.assets .atotal th.num { text-align: right; }
 .btn.small { padding: 2px 8px; font-size: 13px; text-decoration: none; }
 /* スマホ：入力欄とボタンの高さ・幅をそろえる */
 @media (max-width: 720px) {
+  /* iPhoneの標準の選択欄・日付欄は高さの指定が効かないので、見た目をこちらで描く */
+  select { -webkit-appearance: none; appearance: none; padding-right: 28px; text-overflow: ellipsis; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 16' fill='none' stroke='%23374151' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6 6 2.5 9.5 6M2.5 10 6 13.5 9.5 10'/%3E%3C/svg%3E") no-repeat right 9px center / 11px 15px; }
+  .gline select { padding-right: 22px; background-position: right 5px center; }
+  input[type=search], input[type=date], input[type=time] { -webkit-appearance: none; appearance: none; }
+  input::-webkit-date-and-time-value { text-align: left; }
+
+  form .row label.inline { white-space: normal; align-items: flex-start; }
+  form .row label.inline input { margin-top: 4px; }
+
+  /* 操作の並び：2列にそろえ、高さはすべて44px */
   .toolbar { align-items: flex-end; }
-  .toolbar > button, .toolbar > .btn, .toolbar > label:not(.inline) > select, .toolbar > label:not(.inline) > input:not([type=checkbox]) { min-height: 44px; margin: 0; }
+  .toolbar > button, .toolbar > .btn, .toolbar > select, .toolbar > input:not([type=checkbox]):not([type=hidden]),
+  .toolbar > label:not(.inline) > select, .toolbar > label:not(.inline) > input:not([type=checkbox]) { height: 44px; margin: 0; }
+  .toolbar > button, .toolbar > .btn, .toolbar > select, .toolbar > input:not([type=checkbox]):not([type=hidden]), .toolbar > label:not(.inline) { flex: 1 1 calc(50% - 8px); min-width: 0; max-width: 100%; }
+  .toolbar > button, .toolbar > .btn { padding: 4px 6px; font-size: 15px; line-height: 1.25; }
   .toolbar > .btn { display: inline-flex; align-items: center; justify-content: center; }
-  .toolbar > label, .toolbar > label > select, .toolbar > label > input { max-width: 100%; }
-  .toolbar.pick > label:not(.btn):not(.inline) { flex: 1 1 0; min-width: 0; }
-  .toolbar.pick > .btn { flex: none; }
-  .toolbar.pick > .inline { flex: 1 1 100%; white-space: normal; }
+  .toolbar > label:not(.inline) > select, .toolbar > label:not(.inline) > input:not([type=checkbox]) { width: 100% !important; min-width: 0; }
+  .toolbar > .inline { min-height: 44px; }
+  .toolbar.pick > .inline { flex: 1 1 100%; white-space: normal; min-height: 32px; }
   .toolbar.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .toolbar.pair > label > select, .toolbar.pair > label > input { width: 100%; }
-  .toolbar.pair > button { padding: 6px 4px; font-size: 14px; }
+  .toolbar.pair > button { font-size: 14px; }
   #list-sel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   #list-sel .sel-t { grid-column: 1 / -1; }
-  #list-sel button { min-height: 40px; margin: 0; padding: 6px 4px; }
+  #list-sel .sel-t .muted { display: block; font-size: 12px; }
+  #list-sel button { height: 44px; margin: 0; padding: 4px; font-size: 14px; }
+  .tsbar-title { flex: 1 1 100%; }
+  .tsbar > .muted { order: 9; flex: 1 1 100%; font-size: 12px; }
+  /* 3つ並ぶ集計は、最後の1つを横長にして余白を作らない */
+  #transit-summary .card:nth-child(3), #suica-hist-summary .card:nth-child(3) { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; }
+
   /* 取引一覧：長い口座名・カテゴリがあっても、金額が画面の外に出ないようにする */
   #list-table, #list-table tbody { display: block; width: 100%; }
   #list-table tr.txrow { grid-template-columns: auto minmax(0, 1fr) auto; }
   #list-table .c-desc { overflow-wrap: anywhere; }
   #list-table .c-kind { white-space: normal; }
   #list-table .c-amt { white-space: nowrap; }
+
+  /* 交通費・Suicaの履歴・残高照合：1件ずつのカード表示 */
+  :is(#transit-table, #suica-hist, #recon-table, .stack), :is(#transit-table, #suica-hist, #recon-table, .stack) > tbody { display: block; width: 100%; }
+  :is(#transit-table, #suica-hist, #recon-table, .stack:not(.pickstack)) tr:has(th) { display: none; }
+  :is(#transit-table, #suica-hist, #recon-table) tr[data-id] { display: grid; gap: 4px 8px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--line); }
+  :is(#transit-table, #suica-hist, #recon-table) tr[data-id] > td { border: none; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+
+  #transit-table tr[data-id] { grid-template-columns: 28px minmax(0, 1fr) auto; grid-template-areas: "chk date amt" "chk sec sec" "chk what from" "chk memo del"; }
+  #transit-table tr[data-id] > td:nth-child(1) { grid-area: chk; }
+  #transit-table td:nth-child(1) input { width: 18px; height: 18px; margin: 0; }
+  #transit-table tr[data-id] > td:nth-child(2) { grid-area: date; font-size: 13px; color: var(--muted); }
+  #transit-table tr[data-id] > td:nth-child(3) { grid-area: sec; font-weight: 600; font-size: 15px; }
+  #transit-table tr[data-id] > td:nth-child(3):empty { display: none; }
+  #transit-table tr[data-id] > td:nth-child(4) { grid-area: what; }
+  #transit-table tr[data-id] > td:nth-child(3):empty + td { font-weight: 600; font-size: 15px; }
+  #transit-table tr[data-id] > td:nth-child(5) { grid-area: from; font-size: 12px; color: var(--muted); text-align: right; }
+  #transit-table tr[data-id] > td:nth-child(6) { grid-area: amt; font-size: 17px; font-weight: 700; }
+  #transit-table tr[data-id] > td:nth-child(7) { grid-area: memo; }
+  #transit-table td:nth-child(7) input { height: 36px; }
+  #transit-table tr[data-id] > td:nth-child(8) { grid-area: del; text-align: right; }
+  #transit-table td:nth-child(8) button { height: 36px; }
+
+  #suica-hist tr[data-id] { grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "date type src amt" "what what what bal"; align-items: baseline; }
+  #suica-hist tr[data-id] > td:nth-child(1) { grid-area: date; font-size: 13px; color: var(--muted); }
+  #suica-hist tr[data-id] > td:nth-child(2) { grid-area: type; font-size: 13px; color: var(--muted); }
+  #suica-hist tr[data-id] > td:nth-child(3) { grid-area: what; font-weight: 600; }
+  #suica-hist td:nth-child(3) .muted { font-weight: 400; }
+  #suica-hist tr[data-id] > td:nth-child(4) { grid-area: amt; font-size: 17px; font-weight: 700; }
+  #suica-hist tr[data-id] > td:nth-child(5) { grid-area: bal; font-size: 13px; color: var(--muted); }
+  #suica-hist tr[data-id] > td:nth-child(5)::before { content: "残高 "; }
+  #suica-hist tr[data-id] > td:nth-child(6) { grid-area: src; color: var(--muted); }
+
+  #recon-table tr[data-id] { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name book" "act diff" "last last" "ops ops"; }
+  #recon-table tr[data-id] > td:nth-child(1) { grid-area: name; font-weight: 600; }
+  #recon-table td:nth-child(1) .muted { font-weight: 400; }
+  #recon-table tr[data-id] > td:nth-child(2) { grid-area: book; font-weight: 700; font-size: 16px; }
+  #recon-table tr[data-id] > td:nth-child(3) { grid-area: act; }
+  #recon-table td:nth-child(3) input { width: 100%; height: 40px; }
+  #recon-table tr[data-id] > td:nth-child(4) { grid-area: diff; min-width: 6em; }
+  #recon-table tr[data-id] > td:nth-child(4)::before { content: "差額 "; font-size: 12px; color: var(--muted); }
+  #recon-table tr[data-id] > td:nth-child(5) { grid-area: last; font-size: 13px; }
+  #recon-table tr[data-id] > td:nth-child(5)::before { content: "前回照合："; color: var(--muted); }
+  #recon-table tr[data-id] > td:nth-child(6) { grid-area: ops; }
+
+  /* そのほかの横に長い表：見出しを左、内容を右にした縦並び */
+  .stack tr:not(:has(th)) { display: block; position: relative; padding: 10px 4px; border-bottom: 1px solid var(--line); }
+  .stack tr > td { display: block; position: relative; border: none; padding: 3px 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .stack tr > td[data-l] { padding-left: 8.5em; min-height: 28px; }
+  .stack tr > td[data-l]::before { content: attr(data-l); position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 9em; font-size: 12px; font-weight: 400; color: var(--muted); }
+  .stack tr > td:empty { display: none; }
+  .stack td :is(input:not([type=checkbox]), select) { width: 100%; height: 40px; text-align: left; }
+  .stack.pickstack tr:not(:has(th)) { padding-left: 36px; }
+  .stack.pickstack tr > td:first-child { position: absolute; left: 4px; top: 10px; padding: 3px 0; }
+  .stack.pickstack input[type=checkbox] { width: 18px; height: 18px; margin: 0; }
+  .stack.pickstack tr:has(th) { display: block; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+  .stack.pickstack th { display: none; }
+  .stack.pickstack th:first-child { display: flex; align-items: center; gap: 14px; border: none; padding: 0; background: none; }
+  .stack.pickstack th:first-child::after { content: "すべて選択"; }
 }
