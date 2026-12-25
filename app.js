@@ -7,7 +7,7 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const thisMonth = () => today().slice(0, 7);
 const KIND = { expense: '支出', income: '収入', transfer: '振替' };
-const SOURCE = { manual: '手入力', receipt: 'レシート', pdf: 'PDF', paypay: 'PayPay', suica: 'Suica', ekinet: 'えきねっと', bank: '銀行明細', adjust: '照合' };
+const SOURCE = { manual: '手入力', receipt: 'レシート', pdf: 'PDF', paypay: 'PayPay', suica: 'Suica', ekinet: 'えきねっと', bank: '銀行明細', mail: '通知メール', adjust: '照合' };
 const ADJUST_CAT = '残高調整';
 // 残高調整は帳簿と実際の残高の差を合わせるだけの記録。支出・収入の集計や請求には含めない（口座残高には反映する）
 const isAdj = t => t.source === 'adjust' || t.category === ADJUST_CAT;
@@ -164,6 +164,27 @@ function acctFor(text, types = ['card', 'emoney']) {
   // 4) 口座名そのもの（「スターバックスカード」など）
   const byName = cands.filter(a => compact(a.name).length >= 3 && c.includes(compact(a.name)));
   return byName.length === 1 ? byName[0].id : byKey[0]?.id || null;
+}
+// カード会社の引き落としが、どのカードの分か。同じ会社のカードが複数あれば、利用の合計で決める
+//  JCBは15日締め・翌月10日払い：その期間の利用の合計が引き落とし額と一致するカード → 無ければ、最近の利用が一番多いカード
+function cardForDebit(desc, amount, date) {
+  const cards = S.accounts.filter(a => a.type === 'card'), c = compact(desc), is = ISSUERS.find(x => x.stmt.test(c));
+  let cs = is ? cards.filter(a => is.name.test(a.name) || keysOf(a).some(k => is.name.test(k))) : [];
+  if (!cs.length) { const id = acctFor(desc, ['card']); cs = id ? [acct(id)] : cards; }
+  if (cs.length < 2) return { id: cs[0]?.id || firstOfType('card'), sure: true };
+  const ym = n => { const d = new Date(Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1 - n, 1)); return d.toISOString().slice(0, 7); };
+  const used = (id, from, to) => S.tx.reduce((s, t) => t.accountId !== id || isAdj(t) || t.date < from || t.date > to ? s : s + (t.kind === 'income' ? -t.amount : t.amount), 0);
+  const exact = cs.filter(a => used(a.id, `${ym(2)}-16`, `${ym(1)}-15`) === amount);
+  if (exact.length === 1) return { id: exact[0].id, sure: true };
+  const sums = cs.map(a => ({ id: a.id, n: used(a.id, `${ym(3)}-01`, date) })).sort((a, b) => b.n - a.n);
+  return { id: sums[0].id, sure: sums[0].n > 0 && sums[1].n <= 0 };
+}
+// 支払方法の印字に会社名しか無く（下4桁なし）、同じ会社のカードが複数あって決められない
+function cardAmbiguous(text) {
+  const raw = Parsers.nfkc(text || ''), c = compact(text), is = ISSUERS.find(x => x.stmt.test(c));
+  if (!is || /(?:[*xX•●]{2,}[\s\-]*|末尾\s*|下4桁\s*:?\s*)\d{4}(?!\d)/.test(raw)) return false;
+  const cs = S.accounts.filter(a => a.type === 'card' && is.name.test(`${a.name} ${a.keys || ''}`));
+  return cs.length > 1 && cs.filter(a => c.includes(compact(a.name)) || keysOf(a).some(k => !/^\d{4}$/.test(k) && c.includes(compact(k)))).length !== 1;
 }
 const acctName = id => acct(id)?.name ?? '(削除済み口座)';
 const firstOfType = (t, fallback) => (S.accounts.find(a => a.type === t) || acct(fallback) || S.accounts[0])?.id;
@@ -587,8 +608,8 @@ async function attachReceiptTo(P, t, p) {
   P.items = t.items;
   if (!P.category || P.category === '未分類') P.category = t.category;
   if (!P.payee) P.payee = t.payee;
-  if (P.source === 'bank') { // 明細の摘要（「V123456 ﾛｰｿﾝ」など）より、レシートの店名・カテゴリ・買った日時の方が分かりやすい
-    P.memo = [P.payee !== t.payee ? `明細：${P.payee}` : '', P.memo].filter(Boolean).join(' / ');
+  if (P.source === 'bank' || P.source === 'mail') { // 明細の摘要（「V123456 ﾛｰｿﾝ」など）より、レシートの店名・カテゴリ・買った日時の方が分かりやすい
+    P.memo = [P.payee !== t.payee && P.source === 'bank' ? `明細：${P.payee}` : '', P.memo].filter(Boolean).join(' / ');
     if (t.payee) P.payee = t.payee;
     if (t.category && t.category !== '未分類') P.category = t.category;
   }
@@ -1349,7 +1370,7 @@ function payNote(r) {
   if (r.payment_method !== 'credit_card') return '';
   const cards = S.accounts.filter(a => a.type === 'card');
   if (cards.length < 2) return '';
-  if (acctFor(r.payment_text, ['card', 'emoney', 'bank'])) return '';
+  if (acctFor(r.payment_text, ['card', 'emoney', 'bank']) && !cardAmbiguous(r.payment_text)) return '';
   return `どのカードか特定できませんでした${r.payment_text ? `（印字：${r.payment_text}）` : ''}。口座を選んでください。「口座・照合」の「見分け方」にカード番号の下4桁を登録すると自動で選ばれます`;
 }
 const PAY_LABEL = { cash: '現金', credit_card: 'クレジットカード', paypay: 'PayPay', suica: 'Suica', other_emoney: '電子マネー', unknown: '不明' };
@@ -1559,7 +1580,7 @@ const AIBox = {
         t.items ||= this.toTx(p).items; // 画面で直したざっくり品名を残す
         if (form.dataset.merge) { // 「このPayPay取引にまとめる」を押した
           const P = S.tx.find(x => x.id === form.dataset.merge);
-          if (P) { await attachReceiptTo(P, t, p); toast(`${P.source === 'bank' ? '銀行明細' : 'PayPay'}の取引（${stampLabel(P)}）にレシートをまとめました`); return this.render(); }
+          if (P) { await attachReceiptTo(P, t, p); toast(`${SOURCE[P.source] || 'PayPay'}の取引（${stampLabel(P)}）にレシートをまとめました`); return this.render(); }
         }
         if (!form.dataset.confirmed) {
           // 同じレシートの二重登録
@@ -1569,12 +1590,12 @@ const AIBox = {
           const pp = S.tx.filter(x => x.source === 'paypay' && !x.fileId).map(x => ({ x, m: payMatch(t, x) })).filter(c => c.m)
             .sort((a, b) => Math.abs((payMin(a.x) ?? 0) - (payMin(t) ?? 0)) - Math.abs((payMin(b.x) ?? 0) - (payMin(t) ?? 0)));
           // 先に取り込んだ銀行明細のデビット払い（レシートが付いていないもの）。明細は買った日から数日遅れて載る
-          const bk = S.tx.filter(x => x.source === 'bank' && x.kind === 'expense' && !x.fileId && !isAdj(x) && x.amount === t.amount && debitNear(t.date, x.date))
+          const bk = S.tx.filter(x => (x.source === 'bank' && debitNear(t.date, x.date) || x.source === 'mail' && dayDiff(t.date, x.date) <= 1) && x.kind === 'expense' && !x.fileId && !isAdj(x) && x.amount === t.amount)
             .sort((a, b) => (nameSim(b.payee, t.payee) - nameSim(a.payee, t.payee)) || (dayDiff(a.date, t.date) - dayDiff(b.date, t.date)));
-          const bkSure = bk.filter(x => nameSim(x.payee, t.payee));
+          const bkSure = bk.filter(x => nameSim(x.payee, t.payee) || x.source === 'mail' && payMatch(t, x) === 'time');
           if (!dupR.length && !pp.length && bkSure.length === 1) {
             await attachReceiptTo(bkSure[0], t, p);
-            toast(`銀行明細のデビット払い（${stampLabel(bkSure[0])} ${bkSure[0].memo?.match(/明細：([^/]+)/)?.[1]?.trim() || ''}）にレシートをまとめました`);
+            toast(`${SOURCE[bkSure[0].source]}の支払い（${stampLabel(bkSure[0])} ${bkSure[0].memo?.match(/明細：([^/]+)/)?.[1]?.trim() || ''}）にレシートをまとめました`);
             return this.render();
           }
           const exact = pp.filter(c => c.m === 'time');
@@ -1593,8 +1614,8 @@ const AIBox = {
           }
           for (const x of bk.slice(0, 3)) {
             const lag = Math.round(lagDays(t.date, x.date));
-            msgs.push(`${esc(acctName(x.accountId))}の明細に同じ金額の支払いがあります（${esc(`${x.payee || ''} ${stampLabel(x)}`)}${lag > 0 ? `、${lag}日後に計上` : ''}）。デビットカードで払ったなら、まとめると二重登録になりません。`);
-            btns.push(`<button type="button" class="small" data-merge="${x.id}">${esc(stampLabel(x))} の明細にまとめる</button>`);
+            msgs.push(`${esc(acctName(x.accountId))}の${x.source === 'mail' ? '利用通知' : '明細'}に同じ金額の支払いがあります（${esc(`${x.payee || ''} ${stampLabel(x)}`)}${lag > 0 ? `、${lag}日後に計上` : ''}）。同じ支払いなら、まとめると二重登録になりません。`);
+            btns.push(`<button type="button" class="small" data-merge="${x.id}">${esc(stampLabel(x))} の${x.source === 'mail' ? '通知' : '明細'}にまとめる</button>`);
           }
           if (msgs.length) {
             form.dataset.confirmed = '1';
@@ -1749,6 +1770,15 @@ function paypayBuild(parsed) {
     }
     const dup = ids.has(ext);
     let note = '', warn = false;
+    if (!dup && tx.kind === 'transfer') { // 銀行明細・通知メールで先に登録したチャージ・出金
+      const b = S.tx.find(x => !taken.has(x.id) && (x.source === 'bank' || x.source === 'mail') && x.kind === 'transfer' && x.amount === tx.amount && !hasRef(x, 'paypay:')
+        && (p.inn ? x.toAccountId === PP : x.accountId === PP) && dayDiff(x.date, tx.date) <= 1 && (payMin(x) == null || payMin(tx) == null || Math.abs(payMin(x) - payMin(tx)) <= 15));
+      if (b) {
+        taken.add(b.id); note = `🔗 ${SOURCE[b.source]}で登録済みの資金移動（${stampLabel(b)}）と同じ → 1件にまとめます`;
+        Object.assign(tx, { accountId: b.accountId, toAccountId: b.toAccountId });
+        tx._apply = async () => { b.refs = [...new Set([...(b.refs || []), ext])]; if (!normTime(b.time)) b.time = tx.time; await saveTx(b); };
+      }
+    }
     if (!dup && tx.kind === 'expense') {
       const cands = receipts.filter(x => !taken.has(x.id)).map(x => ({ x, m: payMatch(tx, x) })).filter(c => c.m);
       const exact = cands.filter(c => c.m === 'time');
@@ -1844,14 +1874,15 @@ const vnum = x => { const t = Parsers.nfkc(String(x || '')); const v = (t.match(
 const balIn = x => (String(x || '').match(/残高 ¥([\d,]+)/) || [])[1]?.replace(/,/g, '');
 const FURIKOMI = /振込|フリコミ|ﾌﾘｺﾐ/;
 const SAGAKU = /サガク|差額|デビットお支払い\s*\(\s*\d[A-Z]\d{6}\s*\)/;
-function bankBuild(acctId, rawRows) {
-  const A = acctId, ids = extIds(), used = new Set();
+// opt.used：照合に使わない取引（通知メールの取り込みで、別の通知と組になっているもの）
+function bankBuild(acctId, rawRows, opt = {}) {
+  const A = acctId, ids = extIds(), used = new Set(opt.used || []);
   const PP = acct('a_paypay') ? 'a_paypay' : firstOfType('emoney');
   const near = (t, r, days = 1) => dayDiff(t.date, r.date) <= days && (!normTime(t.time) || !r.time || dayDiff(t.date, r.date) > 0 || Math.abs(payMin(t) - payMin({ date: r.date, time: r.time })) <= 15);
   const rows = stmtCheck(rawRows);
   return rows.map(r => {
     const out = r.direction === 'out', desc = nk(r.description), rv = vnum(desc);
-    const ext = `bank:${A}:${r.date}:${r.time}:${r.direction}:${r.amount}:${r.balance ?? ''}:${compact(desc)}`;
+    const ext = r.ext || `bank:${A}:${r.date}:${r.time}:${r.direction}:${r.amount}:${r.balance ?? ''}:${compact(desc)}`;
     const alias = stmtName(desc);
     const tx = { date: r.date, time: r.time, amount: r.amount, source: 'bank', extId: ext, payee: alias?.payee || stmtBase(desc), memo: [alias ? `明細：${desc}` : '', `${acctName(A)}の明細${r.balance != null ? `（残高 ${yen(r.balance)}）` : ''}`].filter(Boolean).join(' / ') };
     const res = { tx, r, dup: ids.has(ext), note: '', warn: !!r.flag };
@@ -1867,7 +1898,12 @@ function bankBuild(acctId, rawRows) {
       return true;
     };
     // レシートなどで先に登録した支払いは、明細に数日遅れて載っても同じ支払い（デビット）。店名が似ているものを優先
-    const nearOut = t => t.source === 'bank' && t.accountId === A ? sameStmtRow(t)
+    // 通知メールの取引と明細は、承認番号（明細の「V123456」）で確かめられる
+    const byNo = t => { const tv = t.source === 'mail' && rv ? vnum(`${t.payee} ${t.memo}`) : ''; if (!tv) return null;
+      if (tv === rv) return dayDiff(t.date, r.date) <= 60;
+      return /[A-Z]/.test(tv) && !rows.some(x => vnum(x.description) === tv) ? null : false; }; // PayPay銀行：明細に同じ番号が無ければ、金額と日付で確かめる
+    const nearOut = t => byNo(t) ?? nearOut0(t);
+    const nearOut0 = t => t.source === 'bank' && t.accountId === A ? sameStmtRow(t)
       : out && t.kind === 'expense' && t.source !== 'bank' ? debitNear(t.date, r.date) : near(t, r);
     const sim = t => nameSim(t.payee, desc) || (alias && nameSim(t.payee, alias.payee));
     const rank = (a, b) => (sim(b) - sim(a)) || (dayDiff(a.date, r.date) - dayDiff(b.date, r.date));
@@ -1902,7 +1938,7 @@ function bankBuild(acctId, rawRows) {
     if (wallet) {
       const wt = S.tx.filter(t => !used.has(t.id) && t.kind === 'transfer' && t.amount === r.amount
         && (out ? t.toAccountId === wallet && t.accountId !== A : t.accountId === wallet && t.toAccountId !== A)
-        && (rv ? debitNear(t.date, r.date) : near(t, r))).sort(rank)[0];
+        && (byNo(t) ?? (rv ? debitNear(t.date, r.date) : near(t, r)))).sort(rank)[0];
       if (wt) {
         used.add(wt.id);
         res.note = `🔁 ${SOURCE[wt.source] || ''}で登録済みの${acctName(wallet)}との資金移動（${stampLabel(wt)}）。口座を「${acctName(out ? wt.accountId : wt.toAccountId)}」→「${acctName(A)}」に直します`;
@@ -1912,7 +1948,7 @@ function bankBuild(acctId, rawRows) {
       }
     }
     // 3) 別の銀行の明細で取り込んだ逆向きの入出金 → 自分の口座間の振替にまとめる
-    const pair = S.tx.find(t => !used.has(t.id) && !isAdj(t) && t.source === 'bank' && t.amount === r.amount && t.accountId !== A && dayDiff(t.date, r.date) <= 2
+    const pair = S.tx.find(t => !used.has(t.id) && !isAdj(t) && (t.source === 'bank' && !r.ext || (t.source === 'mail' || r.ext && t.source === 'bank') && !rv && !vnum(`${t.payee} ${t.memo}`) && acct(t.accountId)?.type === 'bank') && t.amount === r.amount && t.accountId !== A && dayDiff(t.date, r.date) <= 2
       && (out ? t.kind === 'income' : t.kind === 'expense'));
     if (pair) {
       used.add(pair.id);
@@ -1944,9 +1980,10 @@ function bankBuild(acctId, rawRows) {
       Object.assign(tx, { kind: 'transfer', accountId: PP, toAccountId: A, payee: 'PayPay出金' });
       res.note = `🔁 PayPayからの出金（PayPay残高 → ${acctName(A)}）`;
     } else if (out && (isCardCo(desc) || acctFor(desc, ['card']))) {
-      const card = acctFor(desc, ['card']) || firstOfType('card');
+      const { id: card, sure } = cardForDebit(desc, r.amount, r.date);
+      if (!sure) tx.unsure = true;
       Object.assign(tx, { kind: 'transfer', accountId: A, toAccountId: card, payee: CARD_PAY });
-      res.note = `💳 カードの引き落とし（${acctName(A)} → ${acctName(card)}）`;
+      res.note = `💳 カードの引き落とし（${acctName(A)} → ${acctName(card)}）${sure ? '' : '。どのカードの分か確かめてください'}`;
     } else if (out) {
       const furi = FURIKOMI.test(desc);
       // 差額（「Vｻｶﾞｸ519777」など）：同じ利用番号の元の支払いと同じ名前・カテゴリにする
@@ -2044,7 +2081,10 @@ async function dropStmtShots() {
   for (const p of (await DB.all('pending')).filter(p => p.kind === 'stmt')) await AIBox.discard(p);
   await DB.setMeta('stmtShotsGone', true, 0);
 }
-renderers.bank = () => Bank.render();
+renderers.bank = () => {
+  Bank.render();
+  Sync.cfg().then(c => { driveClient = c?.clientId || null; if (driveClient) { Drive.setClient(driveClient); Drive.preload(); } });
+};
 $('#bank-file').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (f) await Bank.load(f);
@@ -2060,6 +2100,7 @@ function suicaRun(text, parsed) {
   const SU = acct('a_suica') ? 'a_suica' : firstOfType('emoney');
   const from = $('#suica-chargefrom').value;
   const ids = extIds();
+  const taken = new Set();
   const TYPE = { train: '鉄道', bus: 'バス', charge: 'チャージ', shop: '物販', carry: '繰越', other: 'その他' };
   const items = rows.map(r => {
     const ext = `suica:${r.date}:${r.balance}:${r.amount}`;
@@ -2072,7 +2113,13 @@ function suicaRun(text, parsed) {
       payee: r.type === 'bus' ? 'バス' : '鉄道', transit: { from: r.from, to: r.to }, memo: r.type === 'bus' ? r.desc : '',
     });
     else Object.assign(tx, { kind: 'expense', accountId: SU, category: '未分類', payee: r.type === 'shop' ? 'Suica物販' : r.desc });
-    return { tx, dup: ids.has(ext), warn: r.gap, r, type: TYPE[r.type] };
+    // カードの通知・銀行明細で先に登録したチャージと同じなら、1件にまとめる
+    const b = tx.kind === 'transfer' && !ids.has(ext) && S.tx.find(x => !taken.has(x.id) && (x.source === 'mail' || x.source === 'bank') && x.kind === 'transfer' && x.toAccountId === SU && x.amount === tx.amount && dayDiff(x.date, tx.date) <= 1 && !hasRef(x, 'suica:'));
+    if (b) {
+      taken.add(b.id); Object.assign(tx, { accountId: b.accountId });
+      tx._apply = async () => { b.refs = [...new Set([...(b.refs || []), ext])]; b.suicaBalance = r.balance; await saveTx(b); };
+    }
+    return { tx, dup: ids.has(ext), warn: r.gap, r, type: TYPE[r.type], linked: !!b };
   });
   const last = rows.at(-1);
   const nBetween = rows.filter(r => r.between).length;
@@ -2085,7 +2132,7 @@ function suicaRun(text, parsed) {
   importTable($('.tbl', box), items, [
     { label: '日付', render: x => x.r.date },
     { label: '種別', render: x => x.type },
-    { label: '内容', render: x => x.r.type === 'train' ? `${esc(x.r.from)} → ${esc(x.r.to)}` : esc(x.r.desc) },
+    { label: '内容', render: x => x.r.type === 'train' ? `${esc(x.r.from)} → ${esc(x.r.to)}` : esc(x.r.desc) + (x.linked ? '<div class="small ok">🔗 登録済みのチャージと1件にまとめます</div>' : '') },
     { label: '差額', num: true, render: x => `<span class="${x.r.amount > 0 ? 'inc' : 'exp'}">${x.r.amount > 0 ? '+' : ''}${x.r.amount.toLocaleString()}</span>${x.r.inferred ? '<span class="badge">推定</span>' : ''}` },
     { label: '残高', num: true, render: x => yen(x.r.balance) },
   ], () => {
@@ -2161,6 +2208,13 @@ function ekinetBuild(rows) {
   const buy = (r, note) => {
     const accountId = ekiAcct(r), date = r.at.slice(0, 10), time = r.at.slice(11, 16);
     // デビット払い（銀行口座）で、銀行明細から先に登録済みなら、それに区間・列車を付け足す
+    // カードの利用通知から先に登録済みなら、それをえきねっとの取引にする（変更・払戻もこの取引に反映される）
+    const ml = S.tx.find(t => t.source === 'mail' && t.kind === 'expense' && t.accountId === accountId && t.amount === r.amount && !t.ekiRsv && dayDiff(date, t.date) <= 1 && nameSim(t.payee, EKI_PAYEE));
+    if (ml) {
+      ml.refs = [...new Set([...(ml.refs || []), ml.extId])];
+      Object.assign(ml, { source: 'ekinet', extId: `ekinet:${r.mail}`, date, time, ekiRsv: r.rsv, category: '交通費', transit: { from: r.from, to: r.to }, memo: ekiMemo(r) });
+      save(ml); out.link++; return ml;
+    }
     const bank = acct(accountId)?.type === 'bank' && S.tx.find(t => t.kind === 'expense' && t.accountId === accountId && t.amount === r.amount && !t.ekiRsv
       && t.source === 'bank' && debitNear(date, t.date) && nameSim(t.payee, EKI_PAYEE));
     if (bank) {
@@ -2224,7 +2278,7 @@ async function ekinetRun({ interactive = false } = {}) {
     const b = ekinetBuild(rows);
     for (const t of b.saves) await saveTx(t);
     ekiSetCfg({ auto: true, last: Date.now() });
-    const msg = [b.add && `購入 ${b.add}件`, b.link && `銀行明細に区間を追加 ${b.link}件`, b.upd && `変更 ${b.upd}件`, b.refund && `払い戻し ${b.refund}件`].filter(Boolean).join('・');
+    const msg = [b.add && `購入 ${b.add}件`, b.link && `登録済みの取引に区間を追加 ${b.link}件`, b.upd && `変更 ${b.upd}件`, b.refund && `払い戻し ${b.refund}件`].filter(Boolean).join('・');
     const pre = [...new Map(b.pre.map(r => [r.rsv, r])).values()];
     status(`${new Date().toLocaleString('ja-JP')} に確認しました（表の行 ${rows.length}件）。${msg ? `登録：${msg}` : '新しいメールはありませんでした'}`
       + (pre.length ? `<br><span class="small">元の申込が取り込み前の変更は登録していません（${pre.map(r => esc(`予約番号${r.rsv} ${r.from}→${r.to} 変更後 ${yen(r.amount)}`)).join('、')}）。差額の請求があれば「取引一覧」の「＋ 手入力」で入れてください。</span>` : ''));
@@ -2388,7 +2442,7 @@ renderers.accounts = () => {
       return `<tr data-id="${a.id}"><td><input class="nm" value="${esc(a.name)}"></td><td>${TYPE_LABEL[a.type] || a.type}</td>
         <td>${['card', 'emoney', 'bank', 'invest'].includes(a.type) ? `<input class="keys" value="${esc(a.keys || '')}" placeholder="${a.type === 'card' ? '下4桁・表記（例：1234, JCB）' : a.type === 'bank' ? 'デビットカードの下4桁' : a.type === 'invest' ? '明細での表記（例：ノムラシヨウケン）' : '表記（例：AEON Pay）'}">` : ''}</td>
         <td class="num"><input class="ini amt" value="${a.initial}" inputmode="numeric"></td><td class="num">${yen(balanceOf(a.id))}</td><td>${n}</td>
-        <td>${n ? '' : '<button class="small secondary delacct">削除</button>'}</td></tr>`;
+        <td>${a.type === 'card' ? '<button class="small secondary splitacct">2枚に分ける</button> ' : ''}${n ? '' : '<button class="small secondary delacct">削除</button>'}</td></tr>`;
     }).join('');
 };
 $('#recon-table').addEventListener('input', e => {
@@ -2490,6 +2544,7 @@ const PURGE_GROUPS = [
   { key: 'paypay', label: 'PayPay', match: t => t.source === 'paypay' },
   { key: 'suica', label: 'Suica（交通費）', match: t => t.source === 'suica' },
   { key: 'bank', label: '銀行明細', match: t => t.source === 'bank' },
+  { key: 'mail', label: '通知メール', match: t => t.source === 'mail' },
   { key: 'manual', label: '手入力', match: t => !t.source || t.source === 'manual' },
   { key: 'adjust', label: '残高調整（照合）', match: t => t.source === 'adjust' },
 ];
@@ -2655,7 +2710,7 @@ async function doSync(interactive) {
     else if (r.pendingChanged && currentView === 'receipt') renderers.receipt();
     if (interactive || r.received || r.removed) toast(`同期しました（受信 ${r.received}件・削除 ${r.removed}件）`);
   } else if (r && interactive) toast('同期しました（変更なし）');
-  ekinetRun(); // えきねっとの新しいメールがあれば取り込む（10分に1回まで）
+  ekinetRun().then(() => mailRun()); // えきねっと → カード・銀行の通知の順に、新しいメールがあれば取り込む（10分に1回まで）
   return r;
 }
 $('#sync-chip').addEventListener('click', () => doSync(true));

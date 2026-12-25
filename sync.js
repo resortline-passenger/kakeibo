@@ -257,7 +257,7 @@ const Drive = (() => {
   async function findSheets(name) {
     const q = new URLSearchParams({
       q: `name contains '${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`,
-      fields: 'files(id,name,modifiedTime)', orderBy: 'modifiedTime desc', pageSize: '10', spaces: 'drive',
+      fields: 'files(id,name,modifiedTime,ownedByMe,owners(emailAddress))', orderBy: 'modifiedTime desc', pageSize: '10', spaces: 'drive',
     });
     return (await (await req(`${API}?${q}`)).json()).files || [];
   }

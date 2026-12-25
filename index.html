@@ -125,6 +125,24 @@
       </div>
     </div>
     <div id="bank-preview"></div>
+    <div class="panel">
+      <h2>カード・銀行の通知メール（Gmailから自動で取り込み）</h2>
+      <p class="hint">JCBカードのご利用・取消、三井住友カード（デビット）のご利用、三井住友銀行の出金・引き落とし、PayPay銀行（Visaデビット）のご利用のメールを、アプリを開いたとき・同期のたびに帳簿と照合します。登録済みの取引（レシート・えきねっと・PayPay・Suica・銀行明細）と同じなら口座と時刻を補うだけで、二重には登録しません。電子マネーへのチャージとカードの引き落としは「振替」（資金移動）、どこにも無い利用は支出として登録します。</p>
+      <details class="small"><summary>最初の設定（1回だけ）</summary>
+        <ol>
+          <li>通知メールが届くGoogleアカウントで <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a> を開き「新しいプロジェクト」（えきねっと用とは別に作ります）</li>
+          <li>下の「スクリプトをコピー」を押し、最初からある文字をすべて消して貼り付けて保存（書き換えるところはありません）</li>
+          <li>関数の選択で「setup」を選んで「実行」し、許可の画面で許可（ドライブに「会計簿_通知メール」という表ができ、1時間ごとに自動で動きます）</li>
+          <li>ここで「今すぐ取り込む」を1回押す（以後はアプリを開くたびに自動）</li>
+          <li>別のアカウントにも通知が届くとき（PayPay銀行など）は、そのアカウントでも1〜3を行い、できた「会計簿_通知メール」を、このアプリの同期で使うアカウントに「閲覧者」で共有。もう一度「今すぐ取り込む」を押すと「この表も読む」が出ます</li>
+        </ol>
+      </details>
+      <div class="toolbar">
+        <button id="mail-run">今すぐ取り込む</button>
+        <button id="mail-copy" class="secondary">スクリプトをコピー</button>
+      </div>
+      <div id="mail-status" class="small"></div>
+    </div>
   </section>
 
   <!-- 交通費・Suica -->
@@ -207,6 +225,7 @@
     <div class="panel">
       <h2>口座の管理</h2>
       <div class="tablewrap"><table id="acct-table"></table></div>
+      <div id="card-split"></div>
       <form id="acct-add" class="toolbar">
         <input name="name" placeholder="口座名（例：楽天カード）" required>
         <select name="type">
@@ -367,5 +386,6 @@
 <script src="sync.js"></script>
 <script src="ai.js"></script>
 <script src="app.js"></script>
+<script src="mail.js"></script>
 </body>
 </html>
