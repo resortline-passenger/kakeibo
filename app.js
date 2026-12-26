@@ -2724,11 +2724,40 @@ async function doSync(interactive) {
 }
 $('#sync-chip').addEventListener('click', () => doSync(true));
 DB.onChange(async () => { if (await Sync.enabled()) Sync.schedule(3000); });
+// ---------- 開いたときの自動ログイン ----------
+// Googleへ一瞬移動するので、書きかけの入力や作業中のものがあるときは移動しない
+let pickingFile = 0; // 写真・ファイルを選んでいる間（カメラから戻ったときに移動すると、撮った写真が消えるため）
+document.addEventListener('click', e => { if (e.target.matches?.('input[type="file"]')) pickingFile = Date.now(); }, true);
+['change', 'cancel'].forEach(n => document.addEventListener(n, e => { if (e.target.matches?.('input[type="file"]')) pickingFile = Date.now() - 9.5 * 60000; }, true));
+function canLeavePage() {
+  return !document.hidden && Date.now() - pickingFile > 10 * 60000
+    && !$('dialog[open]') && !AIBox.running && !AIBox.cards.size
+    && !['entry', 'receipt', 'paypay', 'settings'].includes(currentView)
+    && !document.activeElement?.matches('input:not([type=checkbox]),textarea,select')
+    && !['#paypay-preview', '#bank-preview', '#suica-preview', '#card-split'].some(s => $(s)?.childElementCount)
+    && !$('#suica-text').value.trim() && !$$('#recon-table .actual').some(i => i.value) && !$('#bal-add').actual.value && !$('#acct-add').name.value;
+}
+const KEEP_VIEW = ['#dash-month', '#list-month', '#transit-month', '#mail-month', '#list-q'];
+const viewState = () => ({ view: currentView, y: scrollY, vals: Object.fromEntries(KEEP_VIEW.map(s => [s, $(s).value])), bill: listBill, off: [...listUnchecked] });
+function restoreView(r) {
+  if (!r || !$('#view-' + r.view)) return;
+  for (const s of KEEP_VIEW) if (r.vals?.[s] != null) $(s).value = r.vals[s];
+  listBill = r.bill || ''; (r.off || []).forEach(id => listUnchecked.add(id));
+  show(r.view); scrollTo(0, r.y || 0);
+}
+// 開いたとき・アプリに戻ってきたときの同期。ログインが切れていたら自動で更新してから同期する
+async function openSync(resume) {
+  if (await Sync.enabled() && !Drive.tokenValid() && (!resume || canLeavePage())
+    && await Drive.silentSignIn(resume ? viewState() : null, () => !resume || canLeavePage())) return 'moved';
+  return doSync(false);
+}
 let autoSyncHooked = false;
 function hookAutoSync() {
   if (autoSyncHooked) return; autoSyncHooked = true;
   // スマホでアプリに戻ってきたとき・オンライン復帰時・5分ごとに同期
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') doSync(false); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') openSync(true); });
+  // 別のタブでログインが更新されたら、このタブも同期する
+  window.addEventListener('storage', e => { if (e.key === 'kakeibo-gtoken' && e.newValue) doSync(false); });
   window.addEventListener('online', () => doSync(false));
   setInterval(() => { if (document.visibilityState === 'visible') doSync(false); }, 5 * 60000);
 }
@@ -2778,15 +2807,17 @@ $('#sync-disconnect').addEventListener('click', async () => {
     show('dashboard');
     // Googleのログイン画面から戻ってきた場合
     const back = Drive.handleRedirect();
-    if (back?.ok) { await DB.setMeta('syncCfg', { clientId: back.clientId, enabled: true }); toast('Googleにログインしました。同期します…'); }
-    else if (back?.error) toast(back.error);
+    if (back?.ok) { await DB.setMeta('syncCfg', { clientId: back.clientId, enabled: true }); if (!back.silent) toast('Googleにログインしました。同期します…'); }
+    else if (back?.error && !back.silent) toast(back.error);
+    if (back?.resume) restoreView(back.resume);
     driveClient = (await Sync.cfg())?.clientId || null;
     if (driveClient) Drive.setClient(driveClient);
     if (await Sync.enabled()) {
       hookAutoSync();
       Drive.preload();
-      const r = await doSync(false);
-      if (back?.ok && r) toast(`同期しました（受信 ${r.received}件）`);
+      const r = await (back ? doSync(false) : openSync(false));
+      if (r === 'moved') return;
+      if (back?.ok && !back.silent && r) toast(`同期しました（受信 ${r.received}件）`);
     }
     if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(console.warn);
     // スマホのブラウザが容量不足時にデータを自動削除しないよう要求

@@ -123,8 +123,16 @@ const Drive = (() => {
   const tokenValid = () => tokenRec()?.token || null;
   const canShare = () => !!tokenRec()?.scope?.includes('drive.file');
   const canRead = () => !!tokenRec()?.scope?.includes('drive.readonly');
-  const saveToken = (token, expiresIn, scope = '') =>
+  const saveToken = (token, expiresIn, scope = '') => {
     localStorage.setItem(TOKEN_KEY, JSON.stringify({ token, scope, exp: Date.now() + (Number(expiresIn || 3600) - 60) * 1000 }));
+    localStorage.removeItem(SILENT_KEY); localStorage.removeItem(BLOCK_KEY);
+  };
+  // 開いたときの自動ログイン用（この端末だけに保存。同期もしない）
+  const SILENT_KEY = 'kakeibo-silent';      // 更新中の記録 { state, clientId, at, resume, tries }
+  const BLOCK_KEY = 'kakeibo-silent-block'; // この時刻までは自動ログインを試さない
+  const HINT_KEY = 'kakeibo-ghint';         // 同期に使っているGoogleアカウント（複数アカウントのときに取り違えないため）
+  const REDIRECT_OK = 'kakeibo-redirect-ok'; // このURLで、画面移動型のログインから戻ってこられた
+  const readJson = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
 
   // iPhone/iPad の Safari と「ホーム画面に追加」したアプリはポップアップでのログインが不安定なため、
   // Googleのログイン画面へ移動して戻ってくる方式を使う
@@ -147,9 +155,42 @@ const Drive = (() => {
       client_id: clientId, redirect_uri: redirectUri(), response_type: 'token',
       scope: `${SCOPE} ${extraScope(share)}`.trim(), state, include_granted_scopes: 'true',
     });
-    if (consent) q.set('prompt', 'consent');
+    if (consent) q.set('prompt', 'consent'); else if (localStorage.getItem(HINT_KEY)) q.set('login_hint', localStorage.getItem(HINT_KEY));
     location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + q;
     return new Promise(() => {}); // ページを移動するので完了しない
+  }
+  // Googleのログインは約1時間で切れる。アプリを開いたときに切れていたら、画面を出さずに更新する（prompt=none）。
+  // Googleへ一瞬移動して、そのまま戻ってくる。戻り値：true（移動した）| false（移動しない）
+  async function silentSignIn(resume = null, stillOk = () => true) {
+    const hint = localStorage.getItem(HINT_KEY);
+    if (tokenValid() || !clientId || !hint || !navigator.onLine) return false;
+    if (location.protocol !== 'https:' && !localStorage.getItem(REDIRECT_OK)) return false; // 戻り先として登録されていないURLかもしれない
+    if (Number(localStorage.getItem(BLOCK_KEY)) > Date.now()) return false;
+    const prev = readJson(SILENT_KEY);
+    if (prev && Date.now() - prev.at < 15000) return false; // 別のタブなどで更新中
+    const tries = (prev?.tries || 0) + 1;
+    // 2回続けて戻ってこられなかったら、手で同期するまで自動ではやらない
+    if (tries > 2) { localStorage.setItem(BLOCK_KEY, String(Date.now() + 3650 * 864e5)); return false; }
+    // 本当に通信できるかを先に確かめる（圏外で移動すると、エラー画面になってしまうため）
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 4000);
+    try { await fetch('https://www.googleapis.com/generate_204', { mode: 'no-cors', cache: 'no-store', signal: ac.signal }); }
+    catch { return false; } finally { clearTimeout(timer); }
+    if (tokenValid() || !stillOk()) return false;
+    const state = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(SILENT_KEY, JSON.stringify({ state, clientId, at: Date.now(), resume, tries }));
+    const q = new URLSearchParams({
+      client_id: clientId, redirect_uri: redirectUri(), response_type: 'token', scope: SCOPE, state,
+      include_granted_scopes: 'true', prompt: 'none', login_hint: hint,
+    });
+    nav.go('https://accounts.google.com/o/oauth2/v2/auth?' + q);
+    return true;
+  }
+  const nav = { go: url => location.replace(url) };
+  // 同期に使っているアカウントを覚えておく
+  async function rememberAccount() {
+    if (localStorage.getItem(HINT_KEY)) return;
+    const j = await (await req('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)')).json();
+    if (j.user?.emailAddress) localStorage.setItem(HINT_KEY, j.user.emailAddress);
   }
   // ログイン画面から戻ってきたときの処理。戻り値：null（該当なし）| { ok, clientId } | { error }
   function handleRedirect() {
@@ -157,6 +198,17 @@ const Drive = (() => {
     if (!/[#&](access_token|error)=/.test(h)) return null;
     const p = new URLSearchParams(h.slice(1));
     history.replaceState(null, '', location.pathname + location.search);
+    const quiet = readJson(SILENT_KEY);
+    if (quiet && quiet.state === p.get('state')) {
+      localStorage.removeItem(SILENT_KEY);
+      const scope = p.get('scope') || '';
+      if (p.get('error') || !p.get('access_token') || (scope && !scope.includes('drive.appdata'))) {
+        localStorage.setItem(BLOCK_KEY, String(Date.now() + 6 * 3600000)); // Google側でログアウト中など。しばらくは試さず「タップして同期」を出す
+        return { silent: true, resume: quiet.resume, error: p.get('error') || 'scope' };
+      }
+      saveToken(p.get('access_token'), p.get('expires_in'), scope);
+      return { ok: true, silent: true, resume: quiet.resume, clientId: quiet.clientId };
+    }
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(STATE_KEY)); } catch { }
     localStorage.removeItem(STATE_KEY);
@@ -165,6 +217,7 @@ const Drive = (() => {
     const scope = p.get('scope');
     if (scope && !scope.includes('drive.appdata')) return { error: 'Googleドライブへのアクセスが許可されませんでした。もう一度ログインしてチェックを入れてください' };
     saveToken(p.get('access_token'), p.get('expires_in'), scope || '');
+    localStorage.setItem(REDIRECT_OK, '1'); localStorage.removeItem(HINT_KEY); // アカウントは次の同期で覚え直す
     return { ok: true, clientId: saved.clientId };
   }
 
@@ -175,9 +228,10 @@ const Drive = (() => {
     return new Promise((resolve, reject) => {
       tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: clientId, scope: `${SCOPE} ${extraScope(share)}`.trim(), include_granted_scopes: true,
+        ...(!consent && localStorage.getItem(HINT_KEY) ? { login_hint: localStorage.getItem(HINT_KEY) } : {}),
         callback: r => {
           if (r.error) return reject(new Error('Googleログインに失敗しました：' + r.error));
-          saveToken(r.access_token, r.expires_in, r.scope || '');
+          saveToken(r.access_token, r.expires_in, r.scope || ''); localStorage.removeItem(HINT_KEY);
           if (share === true && !(r.scope || '').includes('drive.file')) return reject(new Error('レシート画像を共有する許可が得られませんでした。もう一度お試しください'));
           if (share === 'read' && !(r.scope || '').includes('drive.readonly')) return reject(new Error('ドライブのファイルを読む許可が得られませんでした。許可の画面でチェックを入れてください'));
           resolve(r.access_token);
@@ -193,7 +247,7 @@ const Drive = (() => {
   function signOut() {
     const t = tokenValid();
     if (t && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(t, () => {});
-    localStorage.removeItem(TOKEN_KEY);
+    [TOKEN_KEY, HINT_KEY, SILENT_KEY, BLOCK_KEY].forEach(k => localStorage.removeItem(k));
   }
   async function req(url, opt = {}) {
     const token = tokenValid();
@@ -288,7 +342,7 @@ const Drive = (() => {
   const sheetCsv = async id => (await req(`${API}/${id}/export?mimeType=text/csv`)).text();
   const update = (id, blob) => req(`${UP}/${id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': blob.type }, body: blob });
   const remove = id => req(`${API}/${id}`, { method: 'DELETE' });
-  return { init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, canShare, canRead, findSheets, sharedSheets, sheetInfo, sheetCsv, sheetValues, list, download, create, update, remove, guestFolder, shareFile, sharedExists, removeAllShared };
+  return { nav, silentSignIn, rememberAccount, init, preload, setClient, usesRedirect, redirectUri, handleRedirect, signIn, signOut, tokenValid, canShare, canRead, findSheets, sharedSheets, sheetInfo, sheetCsv, sheetValues, list, download, create, update, remove, guestFolder, shareFile, sharedExists, removeAllShared };
 })();
 
 // ---------- 同期の実行 ----------
@@ -378,6 +432,7 @@ const Sync = (() => {
     if (stateFile) await Drive.update(stateFile.id, blob); else await Drive.create(STATE, blob);
 
     await DB.setMeta('lastSync', Date.now());
+    await Drive.rememberAccount().catch(() => {});
     setStatus({ state: 'ok', at: Date.now(), msg: '' });
     return { changed, pendingChanged, received: put.filter(t => !localMap.has(t.id)).length, removed: del.length };
   }
