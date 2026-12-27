@@ -719,24 +719,48 @@ function assetSummary() {
 // 値は隠しinputに入れる（ホームは全期間＝'all'、ほかのタブは全期間＝空）
 const MONTH_PICKERS = {
   dash: { box: '#dash-months', input: '#dash-month', all: 'all', render: () => renderers.dashboard() },
-  list: { box: '#list-months', input: '#list-month', all: '', render: () => renderers.list() },
+  list: { box: '#list-months', input: '#list-month', all: '', range: true, render: () => renderers.list() },
   transit: { box: '#transit-months', input: '#transit-month', all: '', render: () => renderers.transit() },
 };
 function drawMonths(key) {
   const P = MONTH_PICKERS[key], m = $(P.input).value;
   const months = [...new Set([thisMonth(), m, ...S.tx.map(t => t.date.slice(0, 7))])].filter(x => /^\d{4}-\d{2}$/.test(x)).sort().reverse();
   let html = `<button type="button" data-m="${P.all}" class="${m === P.all ? 'on' : ''}">全期間</button>`, yr = '';
+  if (P.range) html += `<button type="button" data-m="range" class="${m === 'range' ? 'on' : ''}">期間を指定</button>`;
   for (const x of months) {
     if (x.slice(0, 4) !== yr) { yr = x.slice(0, 4); html += `<span class="yr">${yr}年</span>`; }
     html += `<button type="button" data-m="${x}" class="${x === m ? 'on' : ''}">${+x.slice(5)}月</button>`;
   }
   const box = $(P.box); box.innerHTML = html;
-  const on = $('.on', box); if (on) box.scrollLeft = Math.max(0, on.offsetLeft - box.offsetLeft - 60);
+  // 選んだボタンが見えていないときだけ横に動かす（見えているときはボタンの位置を変えない）
+  const on = $('.on', box), x = on ? on.offsetLeft - box.offsetLeft : 0;
+  if (on && (x < box.scrollLeft || x + on.offsetWidth > box.scrollLeft + box.clientWidth)) box.scrollLeft = Math.max(0, x - 60);
 }
 for (const P of Object.values(MONTH_PICKERS)) $(P.box).addEventListener('click', e => {
   const b = e.target.closest('button[data-m]'); if (!b) return;
+  if (b.dataset.m === 'range') initRange($(P.input).value);
   $(P.input).value = b.dataset.m; P.render();
 });
+// 取引一覧の「期間を指定」：最初に押したときは、見ていた月の1日〜末日（全期間なら今月1日〜今日）を入れておく
+function initRange(m) {
+  if ($('#list-from').value || $('#list-to').value) return;
+  const isM = /^\d{4}-\d{2}$/.test(m), ym = isM ? m : thisMonth();
+  $('#list-from').value = ym + '-01';
+  $('#list-to').value = isM ? `${ym}-${new Date(+ym.slice(0, 4), +ym.slice(5), 0).getDate()}` : today();
+}
+// 選んでいる期間に入る日付か（開始日・終了日を含む。片方だけならその日以降・以前。前後が逆なら入れ替えて扱う）
+function listPeriod() {
+  const m = $('#list-month').value;
+  if (m !== 'range') return d => !m || d.startsWith(m);
+  let a = $('#list-from').value, b = $('#list-to').value;
+  if (a && b && a > b) [a, b] = [b, a];
+  return d => (!a || d >= a) && (!b || d <= b);
+}
+function rangeTitle() {
+  const f = d => d ? `${+d.slice(0, 4)}/${+d.slice(5, 7)}/${+d.slice(8)}` : '';
+  const [a, b] = [$('#list-from').value, $('#list-to').value], r = a && b && a > b ? [b, a] : [a, b];
+  return a || b ? `${f(r[0])}〜${f(r[1])}分のご請求` : 'ご請求';
+}
 renderers.dashboard = () => {
   if (!$('#dash-month').value) $('#dash-month').value = thisMonth();
   const m = $('#dash-month').value, all = m === 'all';
@@ -826,12 +850,13 @@ renderers.list = () => {
   const cats = [...new Set([...S.cats.expense, ...S.cats.income, ADJUST_CAT])];
   cSel.innerHTML = '<option value="">（すべて）</option><option value="__transfer">（振替）</option>' + cats.map(c => `<option ${c === cVal ? 'selected' : ''}>${esc(c)}</option>`).join('');
   cSel.value = cVal;
-  const m = $('#list-month').value, q = $('#list-q').value.trim().toLowerCase();
+  const inPeriod = listPeriod(), q = $('#list-q').value.trim().toLowerCase();
+  $('#list-range').hidden = $('#list-month').value !== 'range';
   // 残高調整は一覧に出さない（入力元「照合（残高調整）」かカテゴリ「残高調整」を選んだときだけ表示）
   const showAdj = sVal === 'adjust' || cVal === ADJUST_CAT;
   const base = S.tx.filter(t =>
     (showAdj || !isAdj(t)) &&
-    (!m || t.date.startsWith(m)) &&
+    inPeriod(t.date) &&
     (!aVal || t.accountId === aVal || t.toAccountId === aVal) &&
     (!cVal || (cVal === '__transfer' ? t.kind === 'transfer' : t.category === cVal)) &&
     (!sVal || srcIs(t, sVal)) &&
@@ -841,7 +866,7 @@ renderers.list = () => {
   for (const t of base) cnt[sealState(t) || 'none']++;
   const chip = (k, txt) => `<button type="button" class="tsf ts-${TS_KIND[k].cls}${listTsFilter === k ? ' on' : ''}" data-tsf="${k}" ${cnt[k] ? '' : 'disabled'}>${txt} <b>${cnt[k]}</b></button>`;
   $('#list-ts').innerHTML = `<span class="tsbar-title">決済時刻の確定状況</span>`
-    + chip('ok', '🔒 確定') + (merged ? `<span class="muted small">（うちPayPay＋レシートを1件にまとめた支払い ${merged}件）</span>` : '')
+    + chip('ok', '🔒 確定') + `<span class="muted small">（うちPayPay＋レシートを1件にまとめた支払い ${merged}件）</span>`
     + chip('edited', '✎ 修正あり') + chip('tamper', '⚠ 要確認') + chip('none', '未確定')
     + (listTsFilter ? '<button type="button" class="link" data-tsf="">絞り込みを解除</button>' : '');
   // 請求タブの件数（ほかの絞り込みを掛けた後）
@@ -984,7 +1009,7 @@ $('#list-sel').addEventListener('click', e => {
   syncListChecks();
   toast(`食費（スターバックス以外）${n}件にチェックを付けました`);
 });
-['#list-month', '#list-account', '#list-cat', '#list-src'].forEach(s => $(s).addEventListener('change', renderers.list));
+['#list-month', '#list-from', '#list-to', '#list-account', '#list-cat', '#list-src'].forEach(s => $(s).addEventListener('change', renderers.list));
 $('#list-q').addEventListener('input', renderers.list);
 $('#list-add-manual').addEventListener('click', openManual);
 $('#list-add-transfer').addEventListener('click', openTransfer);
@@ -1028,7 +1053,7 @@ const Guest = {
     this.total = billOf(this.items); this.touched = false;
     const f = $('#guest-form'), m = $('#list-month').value;
     f.reset();
-    f.title.value = m ? `${m.slice(0, 4)}年${+m.slice(5)}月分のご請求` : 'ご請求';
+    f.title.value = m === 'range' ? rangeTitle() : m ? `${m.slice(0, 4)}年${+m.slice(5)}月分のご請求` : 'ご請求';
     f.split.value = 1;
     this.pcts = new Map(this.items.map(t => [t.id, 100]));
     $('#guest-pct-all').innerHTML = '<option value="">—</option>' + PCT_OPTS(-1);
@@ -1248,7 +1273,7 @@ function openEntry(tx, { transferOnly = false, cardPay = false, charge = false, 
       }
       await saveTx(t); refreshPayeeList();
       toast(editing ? '保存しました' : charge ? `チャージを登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : cardPay ? `引き落としを登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : transferOnly ? `振替を登録しました：${acctName(t.accountId)} → ${acctName(t.toAccountId)} ${yen(t.amount)}` : `登録しました：${yen(t.amount)}`);
-      if (back) { $('#list-month').value = t.date.slice(0, 7); show('list'); } else openEntry({ ...base, kind: t.kind, accountId: t.accountId, date: t.date, category: '未分類', source: 'manual' });
+      if (back) { if ($('#list-month').value !== 'range' || !listPeriod()(t.date)) $('#list-month').value = t.date.slice(0, 7); show('list'); } else openEntry({ ...base, kind: t.kind, accountId: t.accountId, date: t.date, category: '未分類', source: 'manual' });
     },
   });
   $('#entry-form').replaceWith(f); f.id = 'entry-form';
@@ -2737,7 +2762,7 @@ function canLeavePage() {
     && !['#paypay-preview', '#bank-preview', '#suica-preview', '#card-split'].some(s => $(s)?.childElementCount)
     && !$('#suica-text').value.trim() && !$$('#recon-table .actual').some(i => i.value) && !$('#bal-add').actual.value && !$('#acct-add').name.value;
 }
-const KEEP_VIEW = ['#dash-month', '#list-month', '#transit-month', '#mail-month', '#list-q'];
+const KEEP_VIEW = ['#dash-month', '#list-month', '#list-from', '#list-to', '#transit-month', '#mail-month', '#list-q'];
 const viewState = () => ({ view: currentView, y: scrollY, vals: Object.fromEntries(KEEP_VIEW.map(s => [s, $(s).value])), bill: listBill, off: [...listUnchecked] });
 function restoreView(r) {
   if (!r || !$('#view-' + r.view)) return;

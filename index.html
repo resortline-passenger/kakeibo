@@ -52,6 +52,11 @@
   <section id="view-list" class="view">
     <input type="hidden" id="list-month">
     <div class="monthchips" id="list-months" role="group" aria-label="月"></div>
+    <div id="list-range" class="daterange" hidden>
+      <label>開始日 <input type="date" id="list-from"></label>
+      <span class="tilde">〜</span>
+      <label>終了日 <input type="date" id="list-to"></label>
+    </div>
     <div class="billtabs" id="list-bill" role="tablist" aria-label="請求の状況">
       <button type="button" role="tab" data-bill="" class="on">全取引</button>
       <button type="button" role="tab" data-bill="unbilled">未請求</button>

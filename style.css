@@ -166,6 +166,11 @@ table.rowpick tr:has(td input[type="checkbox"]:not(:disabled)):hover { backgroun
 .billtabs button { background: none; color: var(--muted); border: none; border-bottom: 3px solid transparent; border-radius: 0; padding: 8px 16px; font-size: 15px; }
 .billtabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .billtabs button b { font-weight: 400; font-size: 12px; margin-left: 4px; }
+/* 件数の桁数が変わっても、タブの位置と幅は変えない */
+.billtabs button { flex: 0 0 9.5em; text-align: center; white-space: nowrap; }
+.daterange { display: flex; align-items: flex-end; gap: 8px; margin: 4px 0 10px; font-size: 14px; }
+.daterange[hidden] { display: none; }
+.daterange .tilde { align-self: flex-end; padding-bottom: 8px; color: var(--muted); }
 .badge.billed { background: #e6f4ea; color: #1e7a34; }
 .badge.self { background: #f1f1f1; color: #555; }
 .pages { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; background: #fafcff; }
@@ -259,7 +264,7 @@ table.assets .atotal th.num { text-align: right; }
 /* スマホ：入力欄とボタンの高さ・幅をそろえる */
 @media (max-width: 720px) {
   /* iPhoneの標準の選択欄・日付欄は高さの指定が効かないので、見た目をこちらで描く */
-  select { -webkit-appearance: none; appearance: none; padding-right: 28px; text-overflow: ellipsis; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 16' fill='none' stroke='%23374151' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6 6 2.5 9.5 6M2.5 10 6 13.5 9.5 10'/%3E%3C/svg%3E") no-repeat right 9px center / 11px 15px; }
+  select { -webkit-appearance: none; appearance: none; color: var(--text); padding-right: 28px; text-overflow: ellipsis; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 16' fill='none' stroke='%23374151' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6 6 2.5 9.5 6M2.5 10 6 13.5 9.5 10'/%3E%3C/svg%3E") no-repeat right 9px center / 11px 15px; }
   .gline select { padding-right: 22px; background-position: right 5px center; }
   input[type=search], input[type=date], input[type=time] { -webkit-appearance: none; appearance: none; }
   input::-webkit-date-and-time-value { text-align: left; }
@@ -283,7 +288,16 @@ table.assets .atotal th.num { text-align: right; }
   #list-sel .sel-t { grid-column: 1 / -1; }
   #list-sel .sel-t .muted { display: block; font-size: 12px; }
   #list-sel button { height: 44px; margin: 0; padding: 4px; font-size: 14px; }
-  .tsbar-title { flex: 1 1 100%; }
+  .billtabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .billtabs button { padding: 8px 0; }
+  .billtabs button b { display: block; margin: 2px 0 0; font-size: 13px; line-height: 1.3; }
+  .daterange label { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); }
+  .daterange input { width: 100%; min-width: 0; height: 44px; color: var(--text); }
+  .daterange .tilde { padding-bottom: 12px; }
+  .tsbar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .tsbar .tsf { padding: 4px 0; text-align: center; white-space: nowrap; }
+  .tsbar-title, .tsbar > .muted, .tsbar > .link { grid-column: 1 / -1; }
+  .tsbar > .link { order: 10; justify-self: start; }
   .tsbar > .muted { order: 9; flex: 1 1 100%; font-size: 12px; }
   /* 3つ並ぶ集計は、最後の1つを横長にして余白を作らない */
   #transit-summary .card:nth-child(3), #suica-hist-summary .card:nth-child(3) { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; }
