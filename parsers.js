@@ -174,21 +174,43 @@ const Parsers = (() => {
 
   // ===== えきねっとのメールをまとめた表（tools/ekinet-to-sheet.gs が作るスプレッドシート）=====
   // text：CSVの文字、またはスプレッドシートの値（行の配列）
+  // 手で書き足した行も読む：日付は 2026/12/28 9:16 などでもよく、メールIDは空でよい（予約番号・種別・日時から作る）
+  // 読めなかった行は、戻り値の配列の bad に { line: 表の行番号, why: 理由 } で入れる
+  const EKI_KIND = { 申込: '申込', 申し込み: '申込', 申込み: '申込', 購入: '申込', 変更: '変更', 払戻: '払戻', 払戻し: '払戻', 払い戻し: '払戻', 返金: '払戻' };
+  const ekiDate = s => {
+    const m = nfkc(s).trim().match(/^(\d{4})[-\/.年](\d{1,2})[-\/.月](\d{1,2})日?(?:\s*(\d{1,2})[:時](\d{1,2}))?/);
+    return m && +m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= 31 ? { d: `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`, t: m[4] ? `${m[4].padStart(2, '0')}:${m[5].padStart(2, '0')}` : '' } : null;
+  };
   function parseEkinetSheet(text) {
     const table = Array.isArray(text) ? text.map(r => r.map(c => String(c ?? ''))) : csv(String(text || '').replace(/^\uFEFF/, ''));
     const hi = table.findIndex(r => r.includes('予約番号') && r.includes('メールID'));
     if (hi < 0) return null;
     const H = table[hi].map(c => c.trim());
-    return table.slice(hi + 1).map(r => Object.fromEntries(H.map((h, i) => [h, String(r[i] ?? '').trim()])))
-      .filter(r => r['メールID'] && /^(申込|変更|払戻)$/.test(r['種別']) && /^\d{4}-\d{2}-\d{2}/.test(r['受信日時']))
+    const bad = [], seen = new Map();
+    const out = table.slice(hi + 1).map((r, i) => ({ line: hi + 2 + i, ...Object.fromEntries(H.map((h, j) => [h, String(r[j] ?? '').trim()])) }))
+      .filter(r => H.some(h => h && r[h]))
+      .map(r => {
+        const at = ekiDate(r['受信日時'] || ''), kind = EKI_KIND[nfkc(r['種別'] || '').trim()], rsv = nfkc(r['予約番号'] || '').trim(), amt = parseYen(r['金額']);
+        const why = [!at && '「受信日時」が空か、年月日として読めません（例：2026-12-28 09:16）', !kind && '「種別」は 申込・変更・払戻 のどれかにしてください',
+          !r['メールID'] && amt == null && '「金額」が空か、数字として読めません', !r['メールID'] && kind === '変更' && !rsv && '「変更」には「予約番号」が必要です'].filter(Boolean);
+        if (why.length) { bad.push({ line: r.line, why: why.join('。') }); return null; }
+        let mail = r['メールID'];
+        if (!mail) {
+          mail = `manual-${[rsv || `${nfkc(r['出発駅'] || '')}_${nfkc(r['到着駅'] || '')}_${amt}`, kind, at.d, at.t].join('-')}`;
+          const n = (seen.get(mail) || 0) + 1; seen.set(mail, n); if (n > 1) mail += `-${n}`;
+        }
+        return { ...r, メールID: mail, 種別: kind, 予約番号: rsv, 受信日時: `${at.d} ${at.t}`.trim(), 乗車日: ekiDate(r['乗車日'] || '')?.d || '' };
+      }).filter(Boolean)
       .map(r => ({
-        mail: r['メールID'], at: r['受信日時'].slice(0, 16), kind: r['種別'], rsv: r['予約番号'], ride: r['乗車日'],
+        mail: r['メールID'], at: r['受信日時'], kind: r['種別'], rsv: r['予約番号'], ride: r['乗車日'],
         from: nfkc(r['出発駅']), dep: r['出発時刻'], to: nfkc(r['到着駅']), arr: r['到着時刻'],
         train: nfkc(r['列車']).replace(/\s+/g, ' '), seat: nfkc(r['設備']), disc: nfkc(r['割引']),
         amount: parseYen(r['金額']) ?? 0, fee: parseYen(r['払戻手数料']) ?? 0,
         brand: nfkc(r['ブランド']), last4: r['カード下4桁'], pay: r['支払方法'],
       }))
       .sort((a, b) => a.at.localeCompare(b.at));
+    out.bad = bad;
+    return out;
   }
 
   // ===== 銀行の入出金明細CSV =====

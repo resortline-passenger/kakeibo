@@ -2238,8 +2238,19 @@ function ekinetBuild(rows) {
   const save = t => saves.set(t.id || t, t);
   const cat = c => S.cats.income.includes(c) ? c : '未分類';
   const mark = (t, r) => { t.refs = [...new Set([...(t.refs || []), `ekinet:${r.mail}`])]; };
+  // 表に手で書いた行（メールIDが空だったもの）と、あとから届いたメールの行が同じ内容なら、二重に登録しない
+  const byHand = k => /^ekinet:manual-/.test(k || '');
+  const twin = (r, kind) => r.rsv && [...S.tx, ...saves.values()].find(t => t.ekiRsv === r.rsv && t.kind === kind && t.amount === r.amount && dayDiff(r.at.slice(0, 10), t.date) <= 3
+    && (/^manual-/.test(r.mail) || [t.extId, ...(t.refs || [])].some(byHand)));
   const buy = (r, note) => {
-    const accountId = ekiAcct(r), date = r.at.slice(0, 10), time = r.at.slice(11, 16);
+    const date = r.at.slice(0, 10), time = r.at.slice(11, 16);
+    let accountId = ekiAcct(r);
+    if (/^manual-/.test(r.mail) && !r.last4 && !r.brand) {
+      // カードを書いていない手入力の行：同じ金額のカード通知の口座、無ければ前回えきねっとで使った口座にする
+      const hit = S.tx.find(t => t.source === 'mail' && t.kind === 'expense' && t.amount === r.amount && !t.ekiRsv && dayDiff(date, t.date) <= 1 && nameSim(t.payee, EKI_PAYEE));
+      const last = S.tx.filter(t => t.source === 'ekinet' && t.kind === 'expense').sort((a, b) => b.date.localeCompare(a.date))[0];
+      accountId = hit?.accountId || last?.accountId || accountId;
+    }
     // デビット払い（銀行口座）で、銀行明細から先に登録済みなら、それに区間・列車を付け足す
     // カードの利用通知から先に登録済みなら、それをえきねっとの取引にする（変更・払戻もこの取引に反映される）
     const ml = S.tx.find(t => t.source === 'mail' && t.kind === 'expense' && t.accountId === accountId && t.amount === r.amount && !t.ekiRsv && dayDiff(date, t.date) <= 1 && nameSim(t.payee, EKI_PAYEE));
@@ -2260,8 +2271,10 @@ function ekinetBuild(rows) {
   };
   for (const r of rows) {
     if (done.has(`ekinet:${r.mail}`)) continue;
-    const cur = open.get(r.rsv);
-    if (r.kind === '申込') { if (r.amount > 0) open.set(r.rsv, buy(r)); else out.skip++; }
+    const cur = r.rsv ? open.get(r.rsv) : null;
+    const same = r.kind === '申込' ? twin(r, 'expense') : r.kind === '払戻' && r.amount > 0 ? twin(r, 'income') : null;
+    if (same) { mark(same, r); save(same); continue; }
+    if (r.kind === '申込') { if (r.amount > 0) { const t = buy(r); if (r.rsv) open.set(r.rsv, t); } else out.skip++; }
     else if (r.kind === '変更') {
       // 元の申込が取り込み前（開始日より前に購入）：変更メールには変更後の総額しか無く、実際に動いた差額が分からない。
       // 総額を支出にすると元の購入分を二重に数えるので登録しない（状況の欄に出すので、差額は必要なら手入力）
@@ -2307,14 +2320,15 @@ async function ekinetRun({ interactive = false } = {}) {
     const f = files.find(x => x.name === c.sheet) || files[0];
     if (!f) { status(`「${esc(c.sheet)}」というスプレッドシートが見つかりません。名前を確かめてください。`); return; }
     const rows = Parsers.parseEkinetSheet(c.tab ? await Drive.sheetValues(f.id, c.tab) : await Drive.sheetCsv(f.id));
-    if (!rows) { status(`「${esc(f.name)}」の${c.tab ? `「${esc(c.tab)}」タブ` : '1枚目のシート'}の形が違います（「予約番号」「メールID」の見出しが必要です）。スクリプトの setup を実行したか確かめてください。`); return; }
+    if (!rows) { status(`「${esc(f.name)}」の${c.tab ? `「${esc(c.tab)}」タブ` : '1枚目のシート'}の形が違います（「予約番号」「メールID」の見出しが必要です。メールIDの中身は空でもかまいません）。スクリプトの setup を実行したか確かめてください。`); return; }
     const b = ekinetBuild(rows);
     for (const t of b.saves) await saveTx(t);
     ekiSetCfg({ auto: true, last: Date.now() });
     const msg = [b.add && `購入 ${b.add}件`, b.link && `登録済みの取引に区間を追加 ${b.link}件`, b.upd && `変更 ${b.upd}件`, b.refund && `払い戻し ${b.refund}件`].filter(Boolean).join('・');
     const pre = [...new Map(b.pre.map(r => [r.rsv, r])).values()];
     status(`${new Date().toLocaleString('ja-JP')} に確認しました（表の行 ${rows.length}件）。${msg ? `登録：${msg}` : '新しいメールはありませんでした'}`
-      + (pre.length ? `<br><span class="small">元の申込が取り込み前の変更は登録していません（${pre.map(r => esc(`予約番号${r.rsv} ${r.from}→${r.to} 変更後 ${yen(r.amount)}`)).join('、')}）。差額の請求があれば「取引一覧」の「＋ 手入力」で入れてください。</span>` : ''));
+      + (pre.length ? `<br><span class="small">元の申込が取り込み前の変更は登録していません（${pre.map(r => esc(`予約番号${r.rsv} ${r.from}→${r.to} 変更後 ${yen(r.amount)}`)).join('、')}）。差額の請求があれば「取引一覧」の「＋ 手入力」で入れてください。</span>` : '')
+      + (rows.bad?.length ? `<div class="alert warn">表に読めない行が ${rows.bad.length}件あります。<ul>${rows.bad.slice(0, 20).map(x => `<li>${x.line}行目：${esc(x.why)}</li>`).join('')}</ul></div>` : ''));
     if (msg) { toast(`えきねっと：${msg}`); refreshPayeeList(); if (!($('#suica-preview')?.childElementCount)) renderers[currentView]?.(); }
   } catch (err) {
     console.error(err);
