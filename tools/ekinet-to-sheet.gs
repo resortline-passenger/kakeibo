@@ -39,9 +39,14 @@ const EKINET_QUERY = '{from:eki-net.com from:icloud.com}';
 const EKINET_FROM = /eki-net[._]com/i;
 const EKINET_HEAD = ['受信日時', '種別', '予約番号', '乗車日', '出発駅', '出発時刻', '到着駅', '到着時刻', '列車', '設備', '割引', '金額', '払戻手数料', '支払方法', 'ブランド', 'カード下4桁', 'メールID'];
 
+// どこまで調べたかの記録。1回の実行はGoogleの制限で6分までなので、4分で区切って続きは次の実行で読む
+const SCAN_KEY = 'scan';
+const LIMIT_MS = 4 * 60000;
+
 function setup() {
   for (const t of ScriptApp.getProjectTriggers()) if (t.getHandlerFunction() === 'run') ScriptApp.deleteTrigger(t);
   ScriptApp.newTrigger('run').timeBased().everyHours(1).create();
+  PropertiesService.getScriptProperties().deleteProperty(SCAN_KEY); // 開始日からすべて読み直す（書き込み済みのメールは二重に書かない）
   run();
 }
 
@@ -70,49 +75,79 @@ function sheet_() {
   return sh;
 }
 
+// 検索に合うメールを、まとめて（50スレッドずつ）読む。fn(えきねっとのメールの配列) を1まとまりごとに呼ぶ
+// 戻り値：最後まで読めたら -1、時間切れなら次に読む位置
+function scan_(query, start, began, fn) {
+  const sec = () => Math.round((Date.now() - began) / 1000);
+  for (;; start += 50) {
+    if (Date.now() - began > LIMIT_MS) return start;
+    const threads = GmailApp.search(query, start, 50);
+    const mails = threads.length ? GmailApp.getMessagesForThreads(threads).flat() : [];
+    const eki = mails.filter(m => EKINET_FROM.test(m.getFrom()));
+    Logger.log(`${start + 1}〜${start + threads.length}スレッド目：メール${mails.length}通のうち、えきねっと${eki.length}通（${sec()}秒）`);
+    fn(eki);
+    if (threads.length < 50) return -1;
+  }
+}
+
 function run() {
-  const sh = sheet_();
-  const last = sh.getLastRow();
-  const idCol = EKINET_HEAD.indexOf('メールID') + 1;
-  const done = new Set(last > 1 ? sh.getRange(2, idCol, last - 1, 1).getValues().map(r => String(r[0])) : []);
-  const rows = [];
-  for (let start = 0; ; start += 50) {
-    const threads = GmailApp.search(`${EKINET_QUERY} ${afterQuery_()}`, start, 50);
-    for (const th of threads) for (const m of th.getMessages()) {
-      if (done.has(m.getId()) || !EKINET_FROM.test(m.getFrom()) || m.getDate() < afterDate_()) continue;
-      const r = parseEkinet_(m.getPlainBody(), m.getDate());
-      if (!r) continue;
-      rows.push([...EKINET_HEAD.slice(0, -1).map(k => r[k] ?? ''), m.getId()]);
-      done.add(m.getId());
-    }
-    if (threads.length < 50) break;
-  }
-  rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-  if (rows.length) {
-    sh.getRange(sh.getLastRow() + 1, 1, rows.length, EKINET_HEAD.length).setNumberFormat('@').setValues(rows);
-  }
-  Logger.log(`書き込み先：「${sh.getParent().getName()}」の「${sh.getName()}」タブ。新しく書き込んだ行：${rows.length}件`);
-  return rows.length;
+  const began = Date.now();
+  Logger.log('開始しました。書き込み先の表を開いています…');
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) { Logger.log('前の実行がまだ動いているので、今回は何もしません。数分待ってからもう一度実行してください'); return 0; }
+  try {
+    const sh = sheet_();
+    const name = `「${sh.getParent().getName()}」の「${sh.getName()}」タブ`;
+    Logger.log(`書き込み先：${name}`);
+    const last = sh.getLastRow();
+    const idCol = EKINET_HEAD.indexOf('メールID') + 1;
+    const done = new Set(last > 1 ? sh.getRange(2, idCol, last - 1, 1).getValues().map(r => String(r[0])) : []);
+    const props = PropertiesService.getScriptProperties();
+    // since：前回までに調べ終えた時刻　now/at：時間切れで区切ったときの、調べ始めた時刻と続きの位置
+    let st = {};
+    try { st = JSON.parse(props.getProperty(SCAN_KEY)) || {}; } catch (e) { st = {}; }
+    const now = st.now || began;
+    // 2回目からは、前回調べた時刻の3日前以降に届いたメールだけを見る
+    const query = `${EKINET_QUERY} ${st.since ? 'after:' + Math.floor(Math.max(st.since - 3 * 86400000, afterDate_().getTime()) / 1000) : afterQuery_()}`;
+    Logger.log(`メールを探しています：${query}`);
+    let count = 0, unread = 0;
+    const next = scan_(query, st.at || 0, began, mails => {
+      const rows = [];
+      for (const m of mails) {
+        if (done.has(m.getId()) || m.getDate() < afterDate_()) continue;
+        const r = parseEkinet_(m.getPlainBody(), m.getDate());
+        if (!r) { unread++; continue; }
+        rows.push([...EKINET_HEAD.slice(0, -1).map(k => r[k] ?? ''), m.getId()]);
+        done.add(m.getId());
+      }
+      if (!rows.length) return;
+      rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+      sh.getRange(sh.getLastRow() + 1, 1, rows.length, EKINET_HEAD.length).setNumberFormat('@').setValues(rows);
+      count += rows.length;
+    });
+    props.setProperty(SCAN_KEY, JSON.stringify(next < 0 ? { since: now } : { since: st.since, now, at: next }));
+    if (next >= 0) Logger.log('時間が長くなったので、ここで区切りました。もう一度「run」を実行するか、1時間後の自動実行で続きを読みます');
+    Logger.log(`終わりました。新しく書き込んだ行：${count}件${unread ? `（申込・変更・払戻ではないメール：${unread}通）` : ''}`);
+    return count;
+  } finally { lock.releaseLock(); }
 }
 
 // 調べるだけ（表には書きません）：見つかったメールと、読み取れたかを実行ログに出す
 function check() {
-  const tz = Session.getScriptTimeZone();
-  const all = GmailApp.search(EKINET_QUERY, 0, 30);
-  Logger.log(`えきねっと・iCloudからのメール（期間の指定なし・最大30スレッド）：${all.length}スレッド`);
-  const q = `${EKINET_QUERY} ${afterQuery_()}`;
-  const threads = GmailApp.search(q, 0, 50);
-  Logger.log(`検索「${q}」：${threads.length}スレッド`);
+  const began = Date.now(), tz = Session.getScriptTimeZone(), query = `${EKINET_QUERY} ${afterQuery_()}`;
+  Logger.log(`開始しました。メールを探しています：${query}`);
   let n = 0;
-  for (const th of threads) for (const m of th.getMessages()) {
-    if (n++ >= 40) break;
-    const body = m.getPlainBody() || '';
-    const r = parseEkinet_(body, m.getDate());
-    if (!EKINET_FROM.test(m.getFrom())) continue; // えきねっと以外のiCloudのメールは表示しない
-    const why = m.getDate() < afterDate_() ? `${EKINET_AFTER}より前なので読まない` : !r ? `種別を判断できない（本文${body.length}文字${body.length ? '' : '：テキストの本文が無い'}）`
-      : !r.金額 ? `${r.種別}／金額を読めない` : `${r.種別}／${r.乗車日} ${r.出発駅}→${r.到着駅} ${r.金額}円`;
-    Logger.log(`${Utilities.formatDate(m.getDate(), tz, 'yyyy-MM-dd HH:mm')}｜${m.getSubject()}｜${why}`);
-  }
+  const next = scan_(query, 0, began, mails => {
+    for (const m of mails) {
+      if (n++ >= 60) continue;
+      const body = m.getPlainBody() || '';
+      const r = parseEkinet_(body, m.getDate());
+      const why = m.getDate() < afterDate_() ? `${EKINET_AFTER}より前なので読まない` : !r ? `種別を判断できない（本文${body.length}文字${body.length ? '' : '：テキストの本文が無い'}）`
+        : !r.金額 ? `${r.種別}／金額を読めない` : `${r.種別}／${r.乗車日} ${r.出発駅}→${r.到着駅} ${r.金額}円`;
+      Logger.log(`${Utilities.formatDate(m.getDate(), tz, 'yyyy-MM-dd HH:mm')}｜${m.getSubject()}｜${why}`);
+    }
+  });
+  Logger.log(`えきねっとからのメール：${n}通${next < 0 ? '' : '（時間切れのため途中まで）'}`);
   if (EKINET_SPREADSHEET_ID) {
     try {
       const ss = SpreadsheetApp.openById(EKINET_SPREADSHEET_ID.trim());
