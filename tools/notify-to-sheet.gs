@@ -10,7 +10,8 @@
  *  2. 最初からある文字をすべて消して、このファイルの中身を貼り付けて保存（書き換えるところはありません）
  *  3. 上の関数の選択で「setup」を選んで「実行」→ 許可の画面で許可する
  *  4. これで1時間ごとに自動で実行されます。止めたいときは左の「トリガー」から削除
- *  5. 表に何も書かれないときは、関数の選択で「check」を選んで実行し、下の「実行ログ」を見てください（表には書きません）
+ *  5. 表に何も書かれないときは、関数の選択で「check」を選んで実行し、下の「実行ログ」を見てください（直近7日分を調べます。表には書きません）
+ *  6. 1時間ごとの実行では、新しく届いたメールだけを読みます。最初からすべて読み直したいときだけ「rescan」を実行してください
  *
  * 通知が2つのGoogleアカウントに分かれて届くとき（例：PayPay銀行だけ別のアドレス）
  *  - もう一方のアカウントでも 1〜3 を行い、できた「会計簿_通知メール」を、マイ会計簿で使うアカウントに「閲覧者」で共有する
@@ -52,10 +53,30 @@ const nFmt_ = (d, f) => Utilities.formatDate(d, 'Asia/Tokyo', f);
 const NOTIFY_SCAN = 'scan2';
 const NOTIFY_LIMIT = 4 * 60000;
 
+// 一度調べたメールは、番号を覚えておいて二度と開かない（直近2日分だけ残す。それより前のメールは、検索の時刻で外れる）
+const nSEEN = 'seen';
+const nDAY = 86400000;
+const nloadSeen_ = props => new Map((props.getProperty(nSEEN) || '').split(',').filter(Boolean).map(x => x.split(':')).map(([id, h]) => [id, Number(h)]));
+const nsaveSeen_ = (props, seen) => props.setProperty(nSEEN, [...seen].filter(x => x[1] * 3600000 > Date.now() - 2 * nDAY).sort((a, b) => b[1] - a[1]).slice(0, 350).map(x => x.join(':')).join(','));
+// どこまで調べたか。書き込み先の表を変えたとき・表が空のときは、最初から読み直す
+const nloadScan_ = (props, sh) => {
+  let st = {};
+  try { st = JSON.parse(props.getProperty(NOTIFY_SCAN)) || {}; } catch (e) { st = {}; }
+  const to = `${sh.getParent().getId()}/${sh.getName()}`;
+  if (st.to ? st.to !== to || sh.getLastRow() < 2 && !st.now : sh.getLastRow() < 2) { props.deleteProperty(nSEEN); st = {}; }
+  return { ...st, to };
+};
+
+// 最初からすべて読み直す（届き方を直したときや、迷惑メールから戻したときに、手で実行する）。書き込み済みのメールは二重に書かない
+function rescan() {
+  const props = PropertiesService.getScriptProperties();
+  props.deleteProperty(NOTIFY_SCAN); props.deleteProperty(nSEEN);
+  run();
+}
+
 function setup() {
   for (const t of ScriptApp.getProjectTriggers()) if (t.getHandlerFunction() === 'run') ScriptApp.deleteTrigger(t);
   ScriptApp.newTrigger('run').timeBased().everyHours(1).create();
-  PropertiesService.getScriptProperties().deleteProperty(NOTIFY_SCAN); // 開始日からすべて読み直す（書き込み済みのメールは二重に書かない）
   run();
 }
 
@@ -80,19 +101,26 @@ function nSheet_() {
   return sh;
 }
 
-// 検索に合うメールを、まとめて（50スレッドずつ）読む。fn(メールの配列) を1まとまりごとに呼ぶ
+// 検索に合うメールのうち、まだ調べていない（known(番号) が false の）、from 以降に届いたものを読む。fn([{ m, id, at, f:差出人 }]) を1まとまり（50スレッド）ごとに呼ぶ
 // 戻り値：最後まで読めたら -1、時間切れなら次に読む位置
-function nScan_(query, start, began, fn) {
+function nScan_(query, start, began, from, known, fn) {
   for (;; start += 50) {
     if (Date.now() - began > NOTIFY_LIMIT) return start;
     const threads = GmailApp.search(query, start, 50);
-    const mails = (threads.length ? GmailApp.getMessagesForThreads(threads).flat() : []).filter(m => m.getDate() >= nAfter_());
-    Logger.log(`${start + 1}〜${start + threads.length}スレッド目：メール${mails.length}通のうち、対象の差出人${mails.filter(nFrom_).length}通（${Math.round((Date.now() - began) / 1000)}秒）`);
+    const all = threads.length ? GmailApp.getMessagesForThreads(threads).flat() : [];
+    const mails = [];
+    for (const m of all) {
+      const id = m.getId();
+      if (known(id)) continue; // 調べ済み。差出人も本文も開かない
+      const at = m.getDate();
+      if (at >= from) mails.push({ m, id, at, f: nFrom_(m) });
+    }
+    Logger.log(`${start + 1}〜${start + threads.length}スレッド目：メール${all.length}通のうち、新しく調べた${mails.length}通、対象の差出人${mails.filter(x => x.f).length}通（${Math.round((Date.now() - began) / 1000)}秒）`);
     fn(mails);
     if (threads.length < 50) return -1;
   }
 }
-const nParse_ = m => nFrom_(m).parse(String(m.getPlainBody() || '').normalize('NFKC').replace(/\r/g, ''), m.getDate());
+const nParse_ = ({ m, at, f }) => f.parse(String(m.getPlainBody() || '').normalize('NFKC').replace(/\r/g, ''), at);
 
 function run() {
   const began = Date.now();
@@ -103,28 +131,30 @@ function run() {
     const done = new Set(last > 1 ? sh.getRange(2, idCol, last - 1, 1).getValues().map(r => String(r[0])) : []);
     const props = PropertiesService.getScriptProperties();
     // since：前回までに調べ終えた時刻　now/at：時間切れで区切ったときの、調べ始めた時刻と続きの位置
-    let st = {};
-    try { st = JSON.parse(props.getProperty(NOTIFY_SCAN)) || {}; } catch (e) { st = {}; }
+    const st = nloadScan_(props, sh), seen = nloadSeen_(props);
     const now = st.now || began;
-    // 2回目からは、前回調べた時刻の3日前以降に届いたメールだけを見る
-    const query = st.since ? `${nWho_()} after:${Math.floor(Math.max(st.since - 3 * 86400000, nAfter_().getTime()) / 1000)}` : nQuery_();
+    // 2回目からは、前回調べた時刻の1日前以降に届いたメールだけを探し、その中の調べ済みのものは開かない
+    const from = new Date(st.since ? Math.max(st.since - nDAY, nAfter_().getTime()) : nAfter_().getTime());
+    const query = st.since ? `${nWho_()} after:${Math.floor(from.getTime() / 1000)}` : nQuery_();
     const count = {};
     let total = 0;
-    const next = nScan_(query, st.at || 0, began, mails => {
+    const next = nScan_(query, st.at || 0, began, from, id => done.has(id) || seen.has(id), mails => {
       const rows = [];
-      for (const m of mails) {
-        const f = nFrom_(m);
-        if (!f || done.has(m.getId())) continue;
-        done.add(m.getId());
-        const got = nParse_(m);
+      for (const x of mails) {
+        const { id, at, f } = x;
+        if (done.has(id) || seen.has(id)) continue;
+        if (!f) { seen.set(id, Math.floor(at.getTime() / 3600000)); continue; }
+        const got = nParse_(x);
+        seen.set(id, Math.floor(at.getTime() / 3600000));
         count[f.name] = (count[f.name] || 0) + got.length;
-        got.forEach((r, i) => rows.push(NOTIFY_HEAD.map(h => h === '受信日時' ? nFmt_(m.getDate(), 'yyyy-MM-dd HH:mm') : h === 'メールID' ? m.getId() : h === '番号' ? String(i + 1) : String(r[h] ?? ''))));
+        got.forEach((r, i) => rows.push(NOTIFY_HEAD.map(h => h === '受信日時' ? nFmt_(at, 'yyyy-MM-dd HH:mm') : h === 'メールID' ? id : h === '番号' ? String(i + 1) : String(r[h] ?? ''))));
       }
       rows.sort((a, b) => a[0].localeCompare(b[0]));
       if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, NOTIFY_HEAD.length).setNumberFormat('@').setValues(rows);
       total += rows.length;
     });
-    props.setProperty(NOTIFY_SCAN, JSON.stringify(next < 0 ? { since: now } : { since: st.since, now, at: next }));
+    nsaveSeen_(props, seen);
+    props.setProperty(NOTIFY_SCAN, JSON.stringify(next < 0 ? { to: st.to, since: now } : { to: st.to, since: st.since, now, at: next }));
     if (next >= 0) Logger.log('時間が長くなったので、ここで区切りました。もう一度「run」を実行するか、1時間後の自動実行で続きを読みます');
     Logger.log(`書き込み先：「${sh.getParent().getName()}」の「${sh.getName()}」。新しく書き込んだ行：${total}件${total ? `（${Object.entries(count).filter(x => x[1]).map(([k, n]) => `${k} ${n}件`).join('、')}）` : ''}`);
     return total;
@@ -133,27 +163,28 @@ function run() {
 
 // 調べるだけ（表には書きません）
 function check() {
-  Logger.log(`検索「${nQuery_()}」`);
+  const from = new Date(Math.max(Date.now() - 7 * nDAY, nAfter_().getTime())), query = `${nWho_()} after:${Math.floor(from.getTime() / 1000)}`;
+  Logger.log(`直近7日分を調べます。検索「${query}」`);
   const n = {}, other = new Set();
   let shown = 0;
-  nScan_(nQuery_(), 0, Date.now(), mails => {
-    for (const m of mails) {
-      const f = nFrom_(m);
+  nScan_(query, 0, Date.now(), from, () => false, mails => {
+    for (const x of mails) {
+      const { m, at, f } = x;
       if (!f) { // 銀行・カードらしい件名なのに、差出人の形が違うもの（アドレスは一部を伏せる）
         if (/JCB|三井住友|SMBC|PayPay銀行/i.test(m.getSubject().normalize('NFKC'))) { const a = nAddr_(m.getFrom()); other.add(/_at_/.test(a) ? a.replace(/_[^_@]*@/, '_***@') : a.replace(/^.*@/, '***@')); }
         continue;
       }
       n[f.name] = (n[f.name] || 0) + 1;
       if (shown++ >= 60) continue;
-      const rows = nParse_(m);
-      Logger.log(`${nFmt_(m.getDate(), 'yyyy-MM-dd HH:mm')}｜${/(?:icloud|appleid)\.com$/i.test(nAddr_(m.getFrom())) ? 'iCloud経由' : '直接'}｜${m.getSubject()}｜${rows.length ? rows.map(r => `${r.種別} ${r.日付} ${r.金額 ? r.金額 + '円' : '金額の記載なし'} ${r.内容}`).join(' ／ ') : '入出金の内容が無いので読まない'}`);
+      const rows = nParse_(x);
+      Logger.log(`${nFmt_(at, 'yyyy-MM-dd HH:mm')}｜${/(?:icloud|appleid)\.com$/i.test(nAddr_(m.getFrom())) ? 'iCloud経由' : '直接'}｜${m.getSubject()}｜${rows.length ? rows.map(r => `${r.種別} ${r.日付} ${r.金額 ? r.金額 + '円' : '金額の記載なし'} ${r.内容}`).join(' ／ ') : '入出金の内容が無いので読まない'}`);
     }
   });
-  Logger.log(`届いているメール：${NOTIFY_FROM.map(f => `${f.name} ${n[f.name] || 0}通`).join('、')}`);
+  Logger.log(`直近7日に届いたメール：${NOTIFY_FROM.map(f => `${f.name} ${n[f.name] || 0}通`).join('、')}`);
   if (other.size) Logger.log(`差出人の形が違うため読んでいないメール：${[...other].slice(0, 10).join('、')}`);
   // 迷惑メールに入ったものは読まないので、あれば知らせる
-  const spam = GmailApp.search(`in:spam ${nQuery_()}`, 0, 50), bad = spam.length ? GmailApp.getMessagesForThreads(spam).flat().filter(nFrom_).length : 0;
-  if (bad) Logger.log(`迷惑メールに ${bad}通あります。Gmailで「迷惑メールではない」にすると、次の実行で読みます`);
+  const spam = GmailApp.search(`in:spam ${query}`, 0, 50), bad = spam.length ? GmailApp.getMessagesForThreads(spam).flat().filter(nFrom_).length : 0;
+  if (bad) Logger.log(`迷惑メールに ${bad}通あります。Gmailで「迷惑メールではない」にしてから「rescan」を実行すると読みます`);
 }
 
 // PayPay銀行の、まだ読み取りに対応していないメール（返金・入出金など）の書式を調べる（表には書きません）。PayPay銀行のメールが届くアカウントで実行し、実行ログの内容を確認してください
