@@ -2232,10 +2232,12 @@ const ekiSetCfg = c => localStorage.setItem(EKI_KEY, JSON.stringify({ ...ekiCfg(
 const ekiMemo = r => [r.ride ? `乗車 ${+r.ride.slice(5, 7)}/${+r.ride.slice(8, 10)}` : '', r.from || r.to ? `${r.from}${r.dep ? ' ' + r.dep : ''}→${r.to}${r.arr ? ' ' + r.arr : ''}` : '',
   r.train, [r.seat, r.disc].filter(Boolean).join('・'), r.rsv ? `予約番号${r.rsv}` : ''].filter(Boolean).join(' ');
 // メールのカード（ブランド・下4桁）から口座を決める。見つからなければ最初のクレジットカード
-const ekiAcct = r => (r.last4 && acctFor(`末尾${r.last4}`, ['card', 'bank'])) || acctFor(r.brand, ['card']) || firstOfType('card', 'a_cash');
+// ekiPay：メールの下4桁で口座が確かめられた印（付いた取引の口座は、別のカードの通知では動かさない）
+const ekiPayAcct = r => (r.last4 && acctFor(`末尾${r.last4}`, ['card', 'bank'])) || null;
+const ekiAcct = r => ekiPayAcct(r) || acctFor(r.brand, ['card']) || firstOfType('card', 'a_cash');
 // 表の行 → 帳簿の変更（まだ保存しない）
 function ekinetBuild(rows) {
-  const done = extIds(), saves = new Map(), out = { add: 0, upd: 0, refund: 0, link: 0, skip: 0, pre: [] };
+  const done = extIds(), saves = new Map(), out = { add: 0, upd: 0, refund: 0, link: 0, skip: 0, fix: 0, pre: [] };
   const open = new Map(); // 予約番号 → いま有効な購入の取引（払戻で閉じる）
   for (const t of [...S.tx].filter(t => t.ekiRsv && !t.ekiClosed).sort((a, b) => a.date.localeCompare(b.date))) open.set(t.ekiRsv, t);
   const save = t => saves.set(t.id || t, t);
@@ -2259,7 +2261,7 @@ function ekinetBuild(rows) {
     const ml = S.tx.find(t => t.source === 'mail' && t.kind === 'expense' && t.accountId === accountId && t.amount === r.amount && !t.ekiRsv && dayDiff(date, t.date) <= 1 && nameSim(t.payee, EKI_PAYEE));
     if (ml) {
       ml.refs = [...new Set([...(ml.refs || []), ml.extId])];
-      Object.assign(ml, { source: 'ekinet', extId: `ekinet:${r.mail}`, date, time, ekiRsv: r.rsv, category: '交通費', transit: { from: r.from, to: r.to }, memo: ekiMemo(r) });
+      Object.assign(ml, { source: 'ekinet', extId: `ekinet:${r.mail}`, date, time, ekiRsv: r.rsv, ekiPay: !!ekiPayAcct(r), category: '交通費', transit: { from: r.from, to: r.to }, memo: ekiMemo(r) });
       save(ml); out.link++; return ml;
     }
     const bank = acct(accountId)?.type === 'bank' && S.tx.find(t => t.kind === 'expense' && t.accountId === accountId && t.amount === r.amount && !t.ekiRsv
@@ -2269,9 +2271,17 @@ function ekinetBuild(rows) {
       mark(bank, r); save(bank); out.link++; return bank;
     }
     const tx = { kind: 'expense', date, time, amount: r.amount, accountId, category: '交通費', payee: EKI_PAYEE, transit: { from: r.from, to: r.to },
-      memo: [ekiMemo(r), note].filter(Boolean).join(' '), source: 'ekinet', extId: `ekinet:${r.mail}`, ekiRsv: r.rsv };
+      memo: [ekiMemo(r), note].filter(Boolean).join(' '), source: 'ekinet', extId: `ekinet:${r.mail}`, ekiRsv: r.rsv, ekiPay: !!ekiPayAcct(r) };
     save(tx); out.add++; return tx;
   };
+  // 前の版で取り込んだ取引（ekiPay がまだ無いもの）：最後の申込・変更のカードに口座を合わせる（1回だけ）
+  for (const t of open.values()) {
+    if (t.source !== 'ekinet' || t.ekiPay != null) continue;
+    const ids = [t.extId, ...(t.refs || [])], r = rows.filter(r => r.kind !== '払戻' && ids.includes(`ekinet:${r.mail}`)).at(-1), a = r && ekiPayAcct(r);
+    if (!a) continue;
+    if (t.accountId !== a) { t.accountId = a; out.fix++; }
+    t.ekiPay = true; save(t);
+  }
   for (const r of rows) {
     if (done.has(`ekinet:${r.mail}`)) continue;
     const cur = r.rsv ? open.get(r.rsv) : null;
@@ -2282,13 +2292,19 @@ function ekinetBuild(rows) {
       // 元の申込が取り込み前（開始日より前に購入）：変更メールには変更後の総額しか無く、実際に動いた差額が分からない。
       // 総額を支出にすると元の購入分を二重に数えるので登録しない（状況の欄に出すので、差額は必要なら手入力）
       if (!cur) { out.pre.push(r); continue; }
-      const before = cur.amount, diff = r.amount - before;
+      const before = cur.amount, diff = r.amount - before, pay = ekiPayAcct(r);
+      if (cur.source !== 'ekinet' && pay && pay !== cur.accountId && r.amount > 0) {
+        // 銀行明細から登録した購入を、別のカードに変えた：元の代金は明細のとおり残し（戻ってきた分は明細か取消の通知で入る）、変更後の代金を新しいカードの支出にする
+        cur.ekiClosed = true; save(cur);
+        open.set(r.rsv, buy(r, '（支払いのカードを変更）')); continue;
+      }
       Object.assign(cur, { transit: { from: r.from, to: r.to } });
       if (cur.source === 'ekinet') {
         // えきねっとから登録した購入（クレジットカードなど）は、元の取引を変更後の内容で上書きする（日時も変更した日にする）
         // ※取引を消して作り直すと、元の申込メールが未処理に戻って次の取り込みでまた登録されるので、同じ取引を書き換える
         cur.memo = [ekiMemo(r), diff ? `（変更 ${yen(before)}→${yen(r.amount)}）` : ''].filter(Boolean).join(' ');
         if (r.amount > 0) cur.amount = r.amount;
+        if (pay) { cur.accountId = pay; cur.ekiPay = true; } // 支払いのカードを変えたときは、口座も変更後のカードにする
         cur.date = r.at.slice(0, 10); cur.time = r.at.slice(11, 16);
         mark(cur, r); save(cur); out.upd++;
       } else {
@@ -2327,7 +2343,7 @@ async function ekinetRun({ interactive = false } = {}) {
     const b = ekinetBuild(rows);
     for (const t of b.saves) await saveTx(t);
     ekiSetCfg({ auto: true, last: Date.now() });
-    const msg = [b.add && `購入 ${b.add}件`, b.link && `登録済みの取引に区間を追加 ${b.link}件`, b.upd && `変更 ${b.upd}件`, b.refund && `払い戻し ${b.refund}件`].filter(Boolean).join('・');
+    const msg = [b.add && `購入 ${b.add}件`, b.link && `登録済みの取引に区間を追加 ${b.link}件`, b.upd && `変更 ${b.upd}件`, b.fix && `支払いのカードに口座を合わせた ${b.fix}件`, b.refund && `払い戻し ${b.refund}件`].filter(Boolean).join('・');
     const pre = [...new Map(b.pre.map(r => [r.rsv, r])).values()];
     status(`${new Date().toLocaleString('ja-JP')} に確認しました（表の行 ${rows.length}件）。${msg ? `登録：${msg}` : '新しいメールはありませんでした'}`
       + (pre.length ? `<br><span class="small">元の申込が取り込み前の変更は登録していません（${pre.map(r => esc(`予約番号${r.rsv} ${r.from}→${r.to} 変更後 ${yen(r.amount)}`)).join('、')}）。差額の請求があれば「取引一覧」の「＋ 手入力」で入れてください。</span>` : '')

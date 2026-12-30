@@ -198,6 +198,8 @@ async function mailApply(rows) {
       const e = free.filter(t => t.kind === 'expense' && eki(t) && !t.ekiClosed && ['card', 'bank'].includes(acct(t.accountId)?.type) && dayDiff(t.date, r.date) <= 45
         && !(t.source === 'bank' && (t.accountId !== A || r.appr && vnum(`${t.payee} ${t.memo}`))))
         .sort((a, b) => (b.accountId === A) - (a.accountId === A) || dayDiff(a.date, r.date) - dayDiff(b.date, r.date))[0];
+      // 別のカードの予約しか無いとき：カードを変えた直後かもしれないので、えきねっとの変更メールが表に載るのを1日待つ
+      if (e && e.accountId !== A && e.ekiPay && ekiAuto && age(r) < 864e5) { out.hold.push(r); continue; }
       if (e) { await link(e, r, { accountId: A }); continue; }
       // 払戻手数料・変更の差額だけの請求は、えきねっとの取引に含まれている
       const part = S.tx.find(t => t.ekiRsv && !claimed(t, r) && dayDiff(t.date, r.date) <= 3 && (() => {
