@@ -87,13 +87,16 @@ async function mergeMailLists(lists) {
 }
 
 // 金額の書かれていない振込の通知のうち、同じ日の三井住友銀行の入金・振込が帳簿に見つからないもの
-function openNotices(rows) {
+// tomb：削除の記録。「記帳済み」を押した通知もここに残す（ほかの端末にも同期される）
+function openNotices(rows, tomb = {}) {
   const B = bankFor('三井住友銀行'), left = new Map(), ask = [];
-  for (const r of rows.filter(r => /^(入金通知|振込受付)$/.test(r.kind))) {
+  // カテゴリが「送金」でなくても、同じころに手入力した支払いなら振込とみなす
+  const handNear = (t, r) => (t.source || 'manual') === 'manual' && payMin(t) != null && r.time && Math.abs(payMin(t) - payMin(r)) <= 60;
+  for (const r of rows.filter(r => /^(入金通知|振込受付)$/.test(r.kind) && !tomb[r.key.replace(/:/g, '_')])) {
     const k = `${r.kind}|${r.date}`;
     if (!left.has(k)) left.set(k, S.tx.filter(t => t.date === r.date && !isAdj(t) && (r.kind === '入金通知'
       ? t.kind === 'income' && t.accountId === B && t.category !== '返金' || t.kind === 'transfer' && t.toAccountId === B
-      : t.accountId === B && (t.kind === 'expense' && (t.category === '送金' || FURIKOMI.test(`${t.payee} ${t.memo}`)) || t.kind === 'transfer' && ['bank', 'invest', 'other'].includes(acct(t.toAccountId)?.type)))).length);
+      : t.accountId === B && (t.kind === 'expense' && (t.category === '送金' || FURIKOMI.test(`${t.payee} ${t.memo}`) || handNear(t, r)) || t.kind === 'transfer' && ['bank', 'invest', 'other'].includes(acct(t.toAccountId)?.type)))).length);
     if (left.get(k) > 0) left.set(k, left.get(k) - 1); else ask.push(r);
   }
   return ask;
@@ -220,7 +223,7 @@ async function mailApply(rows) {
     await create(r, { kind: 'expense', accountId: A, ...shopOf(r.desc) });
   }
 
-  out.ask = openNotices(rows.filter(r => r.date >= oldest));
+  out.ask = openNotices(rows.filter(r => r.date >= oldest), tomb);
   return out;
 }
 
@@ -232,8 +235,8 @@ function mailShow(o, n) {
   el.innerHTML = `<p>${esc(new Date().toLocaleString('ja-JP'))} に確認しました（通知 ${n}件）。${o.add.length || o.link || o.cancel ? `新しく登録 ${o.add.length}件・登録済みの取引と照合 ${o.link}件${o.cancel ? `・取消 ${o.cancel}件` : ''}` : '新しい通知はありませんでした'}</p>`
     + [...o.cards].map(([name, c]) => `<div class="alert warn" data-card="${esc(name)}">「<b>${esc(name)}</b>」の利用通知が ${c}件あります。どの口座に記録しますか？
         <div class="toolbar"><select class="mail-acct"><option value="">新しいカード口座を作る</option>${S.accounts.filter(a => a.type === 'card').map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select><button class="mail-card">この口座に記録する</button></div></div>`).join('')
-    + (o.ask.length ? `<div class="alert warn">三井住友銀行の振込の通知には金額が書かれていません。次の ${o.ask.length}件は帳簿にまだ無いので、銀行明細を取り込むか、金額を入力してください。
-        <ul>${o.ask.map(r => `<li>${mailDay(r)} ${r.kind === '入金通知' ? '振込の入金' : '振込（送金）'} <button class="small secondary mail-amt" data-kind="${r.kind === '入金通知' ? 'income' : 'expense'}" data-date="${r.date}" data-time="${r.time}">金額を入力</button></li>`).join('')}</ul></div>` : '')
+    + (o.ask.length ? `<div class="alert warn">三井住友銀行の振込の通知には金額が書かれていません。次の <span class="ask-n">${o.ask.length}</span>件は帳簿にまだ無いので、銀行明細を取り込むか、金額を入力してください。もう記帳してあるものは「記帳済み」を押すと、次から出ません。
+        <ul>${o.ask.map(r => `<li>${mailDay(r)} ${r.kind === '入金通知' ? '振込の入金' : '振込（送金）'} <button class="small secondary mail-amt" data-kind="${r.kind === '入金通知' ? 'income' : 'expense'}" data-date="${r.date}" data-time="${r.time}">金額を入力</button> <button class="small secondary mail-done" data-key="${esc(r.key)}">記帳済み</button></li>`).join('')}</ul></div>` : '')
     + list('🔁 資金移動として登録', moves.map(t => `${esc(stampLabel(t))} ${esc(acctName(t.accountId))} → ${esc(acctName(t.toAccountId))}（${esc(t.payee)}）${/要確認/.test(t.memo) ? ' ⚠ どのカードの引き落としか確認してください' : ''}`))
     + list('支出・返金として登録', others.map(t => `${esc(stampLabel(t))} ${esc(t.payee)}（${esc(acctName(t.accountId))}・${esc(t.category)}）`))
     + list('口座を直した取引', o.move.map(esc))
@@ -264,14 +267,14 @@ async function renderMailHist() {
   // この端末でまだ表を読んでいなければ、同期で届いた取引から組み立てる
   const rows = log ? log.rows.map(r => ({ ...r })) : [...byKey].map(([key, t]) => ({ key, src: key.split(':')[1], kind: t.kind === 'income' ? '取消' : '利用', date: t.date, time: normTime(t.time) || '', amount: t.amount, desc: (t.memo || '').match(/通知：([^（]+)/)?.[1] || t.payee || '', card: '' }));
   pairCancels(rows);
-  const ask = new Set(openNotices(rows).map(r => r.key));
+  const ask = new Set(openNotices(rows, tomb).map(r => r.key));
   const state = r => {
     const t = byKey.get(r.key), b = (c, x) => `<span class="badge ${c}" style="margin-left:0">${x}</span>`;
     if (t) return b(t.id === r.key.replace(/:/g, '_') ? 'blue' : 'billed', t.id === r.key.replace(/:/g, '_') ? '新しく登録' : '登録済みと照合')
       + `<div class="small">${esc(t.payee || '')}（${esc(acctName(t.accountId))}${t.toAccountId ? ` → ${esc(acctName(t.toAccountId))}` : t.category ? `・${esc(t.category)}` : ''}）</div><button class="link small" data-edit="${esc(t.id)}">取引を開く</button>`;
     if (r.off) return b('', '取消と相殺');
     if (/^(入金通知|振込受付)$/.test(r.kind)) return ask.has(r.key)
-      ? b('red', '未登録') + `<div class="small">通知に金額がありません <button class="small secondary mail-amt" data-kind="${r.kind === '入金通知' ? 'income' : 'expense'}" data-date="${r.date}" data-time="${r.time}">金額を入力</button></div>` : b('billed', '帳簿にあり');
+      ? b('red', '未登録') + `<div class="small">通知に金額がありません <button class="small secondary mail-amt" data-kind="${r.kind === '入金通知' ? 'income' : 'expense'}" data-date="${r.date}" data-time="${r.time}">金額を入力</button> <button class="small secondary mail-done" data-key="${esc(r.key)}">記帳済み</button></div>` : b('billed', '帳簿にあり');
     if (tomb[r.key.replace(/:/g, '_')]) return b('', '削除した取引');
     if (r.date > today()) return b('', '引き落とし予定');
     if (r.src === 'jcb' && !cardByName(r.card)) return b('red', '未登録') + '<div class="small">カードの記録先が決まっていません。「今すぐ取り込む」で選べます</div>';
@@ -290,6 +293,7 @@ const bankView = renderers.bank;
 renderers.bank = () => { bankView(); renderMailHist(); };
 const mailAmount = d => openEntry({ kind: d.kind, date: d.date, time: d.time, accountId: bankFor('三井住友銀行'), category: d.kind === 'income' ? '受取' : '送金', payee: d.kind === 'income' ? '振込入金' : '振込', source: 'manual' }, { manual: true });
 $('#mail-hist').addEventListener('click', e => {
+  if (e.target.classList.contains('mail-done')) return mailDone(e.target.dataset.key);
   if (e.target.classList.contains('mail-amt')) return mailAmount(e.target.dataset);
   const t = e.target.dataset.edit && S.tx.find(x => x.id === e.target.dataset.edit);
   if (t) openEntry(t);
@@ -345,7 +349,16 @@ $('#mail-copy').addEventListener('click', async () => {
     toast('スクリプトをコピーしました。Apps Scriptに貼り付けてください');
   } catch (err) { toast('コピーできませんでした：' + err.message); }
 });
+// 「記帳済み」：この通知の注意を、これからは出さない
+async function mailDone(key) {
+  await addTombstone('tx', key.replace(/:/g, '_'));
+  const li = $$('#mail-status .mail-done').find(b => b.dataset.key === key)?.closest('li'), box = li?.closest('.alert');
+  li?.remove();
+  if (box) { const n = $$('li', box).length; if (n) $('.ask-n', box).textContent = n; else box.remove(); }
+  await renderMailHist(); toast('記帳済みにしました');
+}
 $('#mail-status').addEventListener('click', async e => {
+  if (e.target.classList.contains('mail-done')) return mailDone(e.target.dataset.key);
   if (e.target.classList.contains('mail-amt')) return mailAmount(e.target.dataset);
   if (e.target.classList.contains('mail-url')) {
     const id = ($('#mail-url').value.match(/\/d\/([\w-]{20,})/) || [])[1];
