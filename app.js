@@ -1936,7 +1936,10 @@ function bankBuild(acctId, rawRows, opt = {}) {
       if (tv === rv) return dayDiff(t.date, r.date) <= 60;
       return /[A-Z]/.test(tv) && !rows.some(x => vnum(x.description) === tv) ? null : false; }; // PayPay銀行：明細に同じ番号が無ければ、金額と日付で確かめる
     const nearOut = t => byNo(t) ?? nearOut0(t);
-    const nearOut0 = t => t.source === 'bank' && t.accountId === A ? sameStmtRow(t)
+    // 通知メール（r.ext）と、手入力した同じ電子マネーへのチャージ：時刻がずれていても、同じ日・同じ金額なら同じもの
+    const chargeTo = r.ext && out ? acctFor(desc, ['emoney']) || (/PAY ?PAY|ペイペイ/i.test(desc) ? PP : null) : null;
+    const handCharge = t => chargeTo && t.kind === 'transfer' && t.toAccountId === chargeTo && (t.source || 'manual') === 'manual' && t.date === r.date;
+    const nearOut0 = t => t.source === 'bank' && t.accountId === A ? sameStmtRow(t) : handCharge(t) ? true
       : out && t.kind === 'expense' && t.source !== 'bank' ? debitNear(t.date, r.date) : near(t, r);
     const sim = t => nameSim(t.payee, desc) || (alias && nameSim(t.payee, alias.payee));
     const rank = (a, b) => (sim(b) - sim(a)) || (dayDiff(a.date, r.date) - dayDiff(b.date, r.date));
@@ -1971,7 +1974,7 @@ function bankBuild(acctId, rawRows, opt = {}) {
     if (wallet) {
       const wt = S.tx.filter(t => !used.has(t.id) && t.kind === 'transfer' && t.amount === r.amount
         && (out ? t.toAccountId === wallet && t.accountId !== A : t.accountId === wallet && t.toAccountId !== A)
-        && (byNo(t) ?? (rv ? debitNear(t.date, r.date) : near(t, r)))).sort(rank)[0];
+        && (byNo(t) ?? (rv ? debitNear(t.date, r.date) : near(t, r) || handCharge(t)))).sort(rank)[0];
       if (wt) {
         used.add(wt.id);
         res.note = `🔁 ${SOURCE[wt.source] || ''}で登録済みの${acctName(wallet)}との資金移動（${stampLabel(wt)}）。口座を「${acctName(out ? wt.accountId : wt.toAccountId)}」→「${acctName(A)}」に直します`;

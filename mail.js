@@ -3,7 +3,7 @@
 //  ・登録済みの取引（レシート・えきねっと・PayPay・Suica・銀行明細）と同じなら、口座と時刻を補うだけ（二重登録しない）
 //  ・電子マネーへのチャージ・カードの引き落としは、口座間の振替（資金移動）として登録
 //  ・どこにも無い利用は支出として登録。取消の通知が来た利用は打ち消す
-const MAIL_KEY = 'kakeibo-mail', MAIL_SHEET = '会計簿_通知メール';
+const MAIL_KEY = 'kakeibo-mail', MAIL_SHEET = '会計簿_通知メール', MAIL_TAB = '通知メール';
 const mailCfg = () => { let c = {}; try { c = JSON.parse(localStorage.getItem(MAIL_KEY)) || {}; } catch { } return { sheet: MAIL_SHEET, auto: false, ...c }; };
 const mailSetCfg = c => localStorage.setItem(MAIL_KEY, JSON.stringify({ ...mailCfg(), ...c }));
 
@@ -106,11 +106,12 @@ async function mailApply(rows) {
   pairCancels(rows);
   const tomb = (await DB.getMeta('tombstones', {})).tx || {};
   const offKeys = new Set(rows.filter(r => r.off && r.kind === '利用').map(r => r.key));
+  const cancelKeys = new Set(rows.filter(r => r.kind === '取消').map(r => r.key));
   const seen = extIds();
   const idOf = r => r.key.replace(/:/g, '_');
   const refsOf = t => [t.extId, ...(t.refs || [])].filter(Boolean);
   // 同じ発信元の別の通知と、すでに組になっている取引（取り消された利用の分は除く）
-  const claimed = (t, r) => refsOf(t).some(k => k.startsWith(`mail:${r.src}:`) && !offKeys.has(k));
+  const claimed = (t, r) => refsOf(t).some(k => k.startsWith(`mail:${r.src}:`) && !offKeys.has(k) && !(t.kind === 'expense' && cancelKeys.has(k)));
   const minOf = r => payMin({ date: r.date, time: r.time });
   const near = (t, r, tol = 20) => payMin(t) != null && minOf(r) != null ? Math.abs(payMin(t) - minOf(r)) <= tol : t.date === r.date;
   const byNear = r => (a, b) => (nameSim(b.payee, shopOf(r.desc).payee) - nameSim(a.payee, shopOf(r.desc).payee)) || (dayDiff(a.date, r.date) - dayDiff(b.date, r.date));
@@ -178,6 +179,13 @@ async function mailApply(rows) {
     if (cancel) { // 元の利用が表に無い取消（開始日より前の利用など）→ 返金
       const inc = free.filter(t => t.kind === 'income' && t.accountId === A && dayDiff(t.date, r.date) <= 14).sort(byNear(r))[0];
       if (inc) { await link(inc, r); continue; }
+      // えきねっとの変更：変更前の代金の取消。帳簿は元の取引を変更後の金額に書き換えてあるので、返金として足さない
+      const chgd = isEki(r) && S.tx.filter(t => {
+        if (t.kind !== 'expense' || !t.ekiRsv || t.source !== 'ekinet' || dayDiff(t.date, r.date) > 3 || (t.refs || []).some(k => cancelKeys.has(k))) return false;
+        const c = (t.memo || '').match(/（変更 ¥([\d,]+)→/);
+        return c ? +c[1].replace(/,/g, '') === r.amount : t.amount === r.amount && (t.refs || []).some(k => k.startsWith('ekinet:'));
+      }).sort((a, b) => dayDiff(a.date, r.date) - dayDiff(b.date, r.date))[0];
+      if (chgd) { await link(chgd, r); continue; }
       if (isEki(r) && ekiAuto && age(r) < 864e5) { out.hold.push(r); continue; }
       await create(r, { kind: 'income', accountId: A, category: S.cats.income.includes('返金') ? '返金' : '未分類', payee: `${shopOf(r.desc).payee}の取消` });
       continue;
@@ -198,7 +206,10 @@ async function mailApply(rows) {
     }
     const W = walletOf(r);
     if (W) { // チャージ：PayPay・Suicaの履歴や手入力で登録済みなら口座を直す
-      const c = free.filter(t => t.kind === 'transfer' && t.toAccountId === W && dayDiff(t.date, r.date) <= 1 && (payMin(t) == null || near(t, r))).sort(byNear(r))[0];
+      // 手入力のチャージは時刻がおおよそのことが多いので、同じ日・同じ金額なら同じものとみなす
+      const ch = free.filter(t => t.kind === 'transfer' && t.toAccountId === W);
+      const c = ch.filter(t => dayDiff(t.date, r.date) <= 1 && (payMin(t) == null || near(t, r))).sort(byNear(r))[0]
+        || ch.find(t => (t.source || 'manual') === 'manual' && t.date === r.date);
       if (c) { await link(c, r, { accountId: A }); continue; }
     }
     const x = free.filter(t => t.kind === 'expense' && !t.ekiRsv && (
@@ -301,7 +312,11 @@ async function mailRun({ interactive = false } = {}) {
     if (!mine.length && others.length) { status(''); askShare(); return; }
     if (!f.length) { status(`「${esc(c.sheet)}」というスプレッドシートが見つかりません。別のアカウントで作った表は、このアプリの同期で使うアカウントに共有してください。共有済みなら、表のURLを貼ると直接読みます。
         <div class="toolbar"><input id="mail-url" placeholder="https://docs.google.com/spreadsheets/d/…" style="width:22em;max-width:100%"><button class="mail-url">この表を読む</button></div>`); return; }
-    const tables = await Promise.all(mine.map(async x => Parsers.csv(String(await Drive.sheetCsv(x.id)).replace(/^\uFEFF/, ''))));
+    // 1枚目のシートと、スクリプトに書き込み先の表を指定したときにできる「通知メール」タブの両方を読む（同じ通知は1件にまとまる）
+    const tables = (await Promise.all(mine.map(x => Promise.all([
+      Drive.sheetCsv(x.id).then(t => Parsers.csv(String(t).replace(/^\uFEFF/, ''))),
+      Drive.sheetValues(x.id, MAIL_TAB).catch(err => { if (err.noTab) return []; throw err; }),
+    ])))).flat();
     const lists = tables.map(parseMailSheet).filter(Boolean);
     const rows = lists.length ? await mergeMailLists(lists) : null;
     if (!rows) { status(`「${esc(c.sheet)}」の1枚目のシートの形が違います（「発信元」「メールID」の見出しが必要です）。`); return; }

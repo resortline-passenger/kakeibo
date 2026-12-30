@@ -333,7 +333,7 @@ const Drive = (() => {
     if (!res.ok) {
       const t = await res.text().catch(() => '');
       if (/SERVICE_DISABLED|has not been used|is disabled/i.test(t)) throw Object.assign(new Error('Google Sheets APIが有効になっていません。アプリの同期で使っているGoogle Cloudのプロジェクトで「Google Sheets API」を有効にしてください（有効にしてから数分かかることがあります）'), { sheetsApi: true });
-      if (res.status === 400 && /parse range|Unable to parse/i.test(t)) throw new Error(`「${tab}」というタブが見つかりません。スクリプトの setup を実行したか、タブの名前を確かめてください`);
+      if (res.status === 400 && /parse range|Unable to parse/i.test(t)) throw Object.assign(new Error(`「${tab}」というタブが見つかりません。スクリプトの setup を実行したか、タブの名前を確かめてください`), { noTab: true });
       throw new Error(`スプレッドシートを読めませんでした（${res.status}）`);
     }
     return (await res.json()).values || [];
