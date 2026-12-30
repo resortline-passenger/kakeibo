@@ -18,7 +18,7 @@
 </head>
 <body>
 <header>
-  <h1>マイ会計簿 <button id="sync-chip" class="sync-chip" hidden></button></h1>
+  <h1>マイ会計簿 <span id="app-ver" class="app-ver" title="アプリのバージョン"></span> <button id="sync-chip" class="sync-chip" hidden></button></h1>
   <nav id="tabs">
     <button data-view="dashboard" class="active">ホーム</button>
     <button data-view="list">取引一覧</button>
@@ -345,6 +345,11 @@
       <p class="hint">選んだ種類の取引だけを削除します。口座・開始残高・カテゴリ・選ばなかった取引は残ります。同期中は、他の端末とGoogleドライブからも消え、レシート画像もドライブから削除されます。同じCSVやレシートは、あとで取り込み直せます。</p>
       <div id="purge-list"></div>
       <div class="toolbar"><button id="purge-run" class="danger">選んだ明細を削除する</button></div>
+    </div>
+    <div class="panel">
+      <h2>このアプリについて</h2>
+      <p>バージョン <b id="app-ver-full"></b></p>
+      <p class="hint">新しい版が公開されると、アプリを開き直したときに自動で切り替わります。</p>
     </div>
     <div class="panel danger">
       <h2>全データ削除</h2>

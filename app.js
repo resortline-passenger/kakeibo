@@ -1,4 +1,6 @@
 // ===== マイ会計簿 本体 =====
+// 画面に出すバージョン。公開するたびに sw.js の VERSION と同じ番号に上げる
+const APP_VERSION = 'v85', APP_DATE = '2026-12-30';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2698,6 +2700,8 @@ $('#purge-run').addEventListener('click', async () => {
   renderers.settings();
 });
 
+$('#app-ver').textContent = APP_VERSION;
+$('#app-ver-full').textContent = `${APP_VERSION}（${APP_DATE} 公開）`;
 renderers.settings = async () => {
   renderers.sync();
   renderers.purge();

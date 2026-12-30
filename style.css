@@ -372,3 +372,5 @@ table.assets .atotal th.num { text-align: right; }
   .stack.pickstack th:first-child { display: flex; align-items: center; gap: 14px; border: none; padding: 0; background: none; }
   .stack.pickstack th:first-child::after { content: "すべて選択"; }
 }
+/* 見出しの横のバージョン */
+.app-ver { font-size: 12px; font-weight: 400; color: var(--muted, #6b7280); }
