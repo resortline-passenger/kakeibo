@@ -110,9 +110,26 @@ async function mailApply(rows) {
   const tomb = (await DB.getMeta('tombstones', {})).tx || {};
   const offKeys = new Set(rows.filter(r => r.off && r.kind === '利用').map(r => r.key));
   const cancelKeys = new Set(rows.filter(r => r.kind === '取消').map(r => r.key));
-  const seen = extIds();
   const idOf = r => r.key.replace(/:/g, '_');
   const refsOf = t => [t.extId, ...(t.refs || [])].filter(Boolean);
+  // えきねっとの切符と通知の時刻の差（分）。購入・変更のどれとも合わなければ Infinity
+  const gapOf = (t, r) => Math.min(...t.ekiAt.map(a => ekiGap(a, r)));
+  // 払戻手数料・変更の差額だけの請求は、えきねっとの取引に含まれている
+  const isPart = (t, r) => {
+    const fee = (t.memo || '').match(/払戻手数料 ¥([\d,]+)/), chg = (t.memo || '').match(/（変更 ¥([\d,]+)→¥([\d,]+)）/), n = s => +s.replace(/,/g, '');
+    return !!(fee && n(fee[1]) === r.amount || chg && n(chg[2]) - n(chg[1]) === r.amount);
+  };
+  // 前の版で、日時の合わない別の切符に付けてしまった通知を外す（取引ごとに1回だけ）。外した通知は、下で照合し直す
+  for (const t of S.tx.filter(t => t.source === 'ekinet' && t.kind === 'expense' && t.ekiAt && !t.ekiChk)) {
+    const off = rows.filter(r => (t.refs || []).includes(r.key) && isEki(r) && gapOf(t, r) === Infinity && !(isPart(t, r) && dayDiff(t.date, r.date) <= 3)).map(r => r.key);
+    if (off.length) t.refs = t.refs.filter(k => !off.includes(k));
+    t.ekiChk = 1; await saveTx(t);
+  }
+  const seen = extIds();
+  // 申込の行が無い切符の変更（えきねっとの取り込みで読んだもの）のうち、通知と日時が合う一番近いもの
+  const ekiChg = await DB.getMeta('ekiChg', []), later = [];
+  const chgNear = (r, f) => ekiChg.filter(c => ekiGap(c.at, r) < Infinity && f(c)).sort((a, b) => ekiGap(a.at, r) - ekiGap(b.at, r))[0];
+  const chgPrev = c => ekiChg.filter(x => x.rsv === c.rsv && x.at < c.at).at(-1);
   // 同じ発信元の別の通知と、すでに組になっている取引（取り消された利用の分は除く）
   const claimed = (t, r) => refsOf(t).some(k => k.startsWith(`mail:${r.src}:`) && !offKeys.has(k) && !(t.kind === 'expense' && cancelKeys.has(k)));
   const minOf = r => payMin({ date: r.date, time: r.time });
@@ -185,9 +202,20 @@ async function mailApply(rows) {
       // えきねっとの変更：変更前の代金の取消。帳簿は元の取引を変更後の金額に書き換えてあるので、返金として足さない
       const chgd = isEki(r) && S.tx.filter(t => {
         if (t.kind !== 'expense' || !t.ekiRsv || t.source !== 'ekinet' || dayDiff(t.date, r.date) > 3 || (t.refs || []).some(k => cancelKeys.has(k))) return false;
+        if (t.ekiAt && gapOf(t, r) === Infinity) return false;
         const c = (t.memo || '').match(/（変更 ¥([\d,]+)→/);
         return c ? +c[1].replace(/,/g, '') === r.amount : t.amount === r.amount && (t.refs || []).some(k => k.startsWith('ekinet:'));
       }).sort((a, b) => dayDiff(a.date, r.date) - dayDiff(b.date, r.date))[0];
+      // 申込の行が無い切符の変更に伴う取消：元の支出が帳簿にあれば返金にし、無ければ（取り込み前の購入なので）返金として足さない
+      const pc = isEki(r) && chgNear(r, c => { const p = chgPrev(c); return p ? p.amount === r.amount && (ekiPayAcct(p) || A) === A : ekiGap(c.at, r) <= 30; });
+      if (pc && !(chgd && (chgd.ekiAt ? gapOf(chgd, r) : 720) <= ekiGap(pc.at, r))) {
+        const p = chgPrev(pc), org = free.filter(t => t.kind === 'expense' && t.accountId === A && !t.ekiRsv && !hasRef(t, 'cancel:') && `${t.date} ${normTime(t.time) || ''}` < `${r.date} ${r.time}`
+          && (p ? dayDiff(t.date, p.at.slice(0, 10)) <= 3 && (nameSim(t.payee, EKI_PAYEE) || t.category === '交通費') : dayDiff(t.date, r.date) <= 60 && nameSim(t.payee, EKI_PAYEE))).sort((a, b) => b.date.localeCompare(a.date))[0];
+        if (!org) { later.push([pc.rsv, r]); continue; }
+        org.refs = [...(org.refs || []), `cancel:${r.key}`]; await saveTx(org);
+        await create(r, { kind: 'income', accountId: A, category: S.cats.income.includes('返金') ? '返金' : '未分類', payee: `${EKI_PAYEE}の取消` });
+        continue;
+      }
       if (chgd) { await link(chgd, r); continue; }
       if (isEki(r) && ekiAuto && age(r) < 864e5) { out.hold.push(r); continue; }
       await create(r, { kind: 'income', accountId: A, category: S.cats.income.includes('返金') ? '返金' : '未分類', payee: `${shopOf(r.desc).payee}の取消` });
@@ -195,17 +223,21 @@ async function mailApply(rows) {
     }
     if (isEki(r)) {
       const eki = t => t.ekiRsv || nameSim(t.payee, EKI_PAYEE);
-      const e = free.filter(t => t.kind === 'expense' && eki(t) && !t.ekiClosed && ['card', 'bank'].includes(acct(t.accountId)?.type) && dayDiff(t.date, r.date) <= 45
+      const e = free.filter(t => t.kind === 'expense' && eki(t) && !t.ekiClosed && ['card', 'bank'].includes(acct(t.accountId)?.type)
+        && (t.ekiAt ? gapOf(t, r) < Infinity : t.ekiRsv ? dayDiff(t.date, r.date) <= 45 && dayDiff(r.date, t.date) * (r.date > t.date) <= 1 : dayDiff(t.date, r.date) <= 3)
         && !(t.source === 'bank' && (t.accountId !== A || r.appr && vnum(`${t.payee} ${t.memo}`))))
-        .sort((a, b) => (b.accountId === A) - (a.accountId === A) || dayDiff(a.date, r.date) - dayDiff(b.date, r.date))[0];
+        .sort((a, b) => (b.accountId === A) - (a.accountId === A) || (a.ekiAt ? gapOf(a, r) : 1e4) - (b.ekiAt ? gapOf(b, r) : 1e4) || dayDiff(a.date, r.date) - dayDiff(b.date, r.date))[0];
+      // 申込の行が無い切符の変更：変更後の代金がこのカードに請求されているので、その切符の支出として登録する
+      const c = chgNear(r, c => c.amount === r.amount && ekiPayAcct(c) === A && !seen.has(`ekinet:${c.mail}`) && !S.tx.some(t => t.kind === 'expense' && t.ekiRsv === c.rsv && !t.ekiClosed));
+      if (c && !(e && e.accountId === A && (e.ekiAt ? gapOf(e, r) : 720) <= ekiGap(c.at, r))) {
+        await create(r, { date: c.at.slice(0, 10), time: c.at.slice(11, 16) || r.time, kind: 'expense', accountId: A, category: '交通費', payee: EKI_PAYEE, source: 'ekinet', extId: `ekinet:${c.mail}`, refs: [r.key],
+          ekiRsv: c.rsv, ekiPay: true, ekiAt: [c.at], ekiChk: 1, transit: { from: c.from, to: c.to }, memo: c.memo });
+        seen.add(`ekinet:${c.mail}`); continue;
+      }
       // 別のカードの予約しか無いとき：カードを変えた直後かもしれないので、えきねっとの変更メールが表に載るのを1日待つ
       if (e && e.accountId !== A && e.ekiPay && ekiAuto && age(r) < 864e5) { out.hold.push(r); continue; }
       if (e) { await link(e, r, { accountId: A }); continue; }
-      // 払戻手数料・変更の差額だけの請求は、えきねっとの取引に含まれている
-      const part = S.tx.find(t => t.ekiRsv && !claimed(t, r) && dayDiff(t.date, r.date) <= 3 && (() => {
-        const fee = (t.memo || '').match(/払戻手数料 ¥([\d,]+)/), chg = (t.memo || '').match(/（変更 ¥([\d,]+)→¥([\d,]+)）/), n = s => +s.replace(/,/g, '');
-        return fee && n(fee[1]) === r.amount || chg && n(chg[2]) - n(chg[1]) === r.amount;
-      })());
+      const part = S.tx.find(t => t.ekiRsv && !claimed(t, r) && dayDiff(t.date, r.date) <= 3 && isPart(t, r));
       if (part) { await link(part, r); continue; }
       if (ekiAuto && age(r) < 864e5) { out.hold.push(r); continue; } // えきねっとのメールが表に載るのを1日待つ
     }
@@ -225,6 +257,11 @@ async function mailApply(rows) {
     await create(r, { kind: 'expense', accountId: A, ...shopOf(r.desc) });
   }
 
+  // 取り込み前に買った切符の取消：切符が登録できていれば、その取引に付けておく（金額は動かさない）
+  for (const [rsv, r] of later) {
+    const t = S.tx.find(t => t.kind === 'expense' && t.source === 'ekinet' && t.ekiRsv === rsv);
+    if (t) await link(t, r); else if (age(r) < 864e5) out.hold.push(r);
+  }
   out.ask = openNotices(rows.filter(r => r.date >= oldest), tomb);
   return out;
 }
