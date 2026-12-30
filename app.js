@@ -1,6 +1,6 @@
 // ===== マイ会計簿 本体 =====
 // 画面に出すバージョン。公開するたびに sw.js の VERSION と同じ番号に上げる
-const APP_VERSION = 'v85', APP_DATE = '2026-12-30';
+const APP_VERSION = 'v86', APP_DATE = '2026-12-30';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2789,10 +2789,12 @@ $('#csv-export').addEventListener('click', () => {
   download(`取引一覧_${today()}.csv`, '﻿' + lines.map(r => r.map(csvCell).join(',')).join('\r\n'), 'text/csv');
 });
 $('#wipe').addEventListener('click', async () => {
-  if (!confirm('この端末のすべての取引・添付・口座設定を削除し、同期も停止します。元に戻せません（Googleドライブ上のデータは残ります）。本当に削除しますか？')) return;
-  Drive.signOut();
+  if (!confirm('この端末のすべての取引・添付・未解析の箱のレシート・口座設定を削除し、同期も停止します。元に戻せません（Googleドライブ上のデータは残ります）。本当に削除しますか？')) return;
   if (prompt('確認のため「削除」と入力してください') !== '削除') return;
-  await DB.clear('tx'); await DB.clear('files'); await DB.clear('meta');
+  // 同期の途中なら終わるのを待ち、止めてから消す（消した後に、同期が書き戻さないように）
+  if (Sync.status.state === 'syncing') await Sync.syncNow();
+  await Sync.disconnect(); driveClient = null;
+  for (const s of ['tx', 'pending', 'files', 'meta']) await DB.clear(s);
   await load(); toast('削除しました'); show('dashboard');
 });
 
