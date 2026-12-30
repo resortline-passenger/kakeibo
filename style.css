@@ -38,6 +38,10 @@ button:disabled { opacity: .5; cursor: default; }
 .monthchips .yr { align-self: center; font-size: 12px; color: var(--muted); white-space: nowrap; padding-left: 4px; }
 label.inline { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; }
 .tablewrap { overflow-x: auto; }
+/* 長い表：枠の中でスクロールする（見出しは上に固定。端まで送ると、続けてページが動く） */
+.scrollbox { max-height: 60vh; max-height: 60dvh; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; -webkit-overflow-scrolling: touch; }
+.scrollbox th { position: sticky; top: 0; z-index: 1; box-shadow: inset 0 -1px 0 var(--line); }
+.scrollbox tr:last-child > td { border-bottom: none; }
 table { border-collapse: collapse; width: 100%; background: var(--panel); font-size: 14px; }
 th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: middle; }
 th { background: #fafbfc; font-weight: 600; font-size: 13px; color: var(--muted); white-space: nowrap; }
@@ -313,6 +317,7 @@ table.assets .atotal th.num { text-align: right; }
   :is(#transit-table, #suica-hist, #recon-table, .stack), :is(#transit-table, #suica-hist, #recon-table, .stack) > tbody { display: block; width: 100%; }
   :is(#transit-table, #suica-hist, #recon-table, .stack:not(.pickstack)) tr:has(th) { display: none; }
   :is(#transit-table, #suica-hist, #recon-table) tr[data-id] { display: grid; gap: 4px 8px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--line); }
+  .scrollbox :is(#transit-table, #suica-hist) tr[data-id] { padding: 10px; }
   :is(#transit-table, #suica-hist, #recon-table) tr[data-id] > td { border: none; padding: 0; min-width: 0; overflow-wrap: anywhere; }
 
   #transit-table tr[data-id] { grid-template-columns: 28px minmax(0, 1fr) auto; grid-template-areas: "chk date amt" "chk sec sec" "chk what from" "chk memo del"; }

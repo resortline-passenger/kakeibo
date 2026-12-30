@@ -2374,6 +2374,11 @@ renderers.transit = () => {
   drawMonths('transit');
   renderTransit(); renderSuicaHist(); suicaInit();
 };
+// 枠の中でスクロールする表：月などの条件を変えたときだけ先頭に戻す（メモの編集や削除では位置を保つ）
+function boxTop(table, key) {
+  const w = table.parentElement;
+  if (w.dataset.key !== key) { w.dataset.key = key; w.scrollTop = 0; }
+}
 function renderTransit() {
   const rows = transitRows();
   const total = rows.reduce((s, t) => s + t.amount, 0);
@@ -2387,6 +2392,7 @@ function renderTransit() {
       <td><input class="mm" value="${esc(t.memo || '')}" style="width:100%"></td>
       <td><button class="small secondary tdel" title="この交通費の取引を削除します">削除</button></td></tr>`).join('') +
     (rows.length ? '' : `<tr><td colspan="8" class="muted">${$('#transit-month').value ? 'この月の' : ''}交通費はありません（カテゴリ「交通費」の支出が表示されます）。</td></tr>`);
+  boxTop($('#transit-table'), `${$('#transit-month').value}|${$('#transit-only-reimb').checked}`);
 }
 // モバイルSuicaの履歴：Suica口座に関わる取引を古い順に足し引きして、各取引の後の残高を出す（表示は新しい順）
 function suicaAcct() { return acct('a_suica') ? 'a_suica' : S.accounts.find(a => a.type === 'emoney' && /suica|スイカ/i.test(a.name))?.id || null; }
@@ -2427,6 +2433,7 @@ function renderSuicaHist() {
         <td class="small">${esc(SOURCE[r.t.source] || r.t.source || '')}</td></tr>`;
     }).join('') +
     (shown.length ? '' : `<tr><td colspan="6" class="muted">${m ? 'この月の' : ''}Suicaの取引はありません。下の「モバイルSuica 利用履歴の取り込み」から取り込めます。</td></tr>`);
+  boxTop(box, m);
 }
 ['#transit-month', '#transit-only-reimb'].forEach(s => $(s).addEventListener('change', renderers.transit));
 $('#transit-table').addEventListener('click', async e => {
