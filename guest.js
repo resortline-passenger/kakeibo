@@ -39,7 +39,7 @@
   const lineBill = i => (q(i) >= 100 ? Number(i.a) || 0 : Math.ceil((Number(i.a) || 0) * q(i) / 100));
   const anyPart = items.some(i => q(i) < 100);
   const billed = anyPart ? items.reduce((s, i) => s + lineBill(i), 0) : d.total;
-  const showCat = items.some(i => i.c), showMemo = items.some(i => i.m);
+  const showCat = items.some(i => i.c), showMemo = items.some(i => i.m), showRoute = items.some(i => i.s);
   const cols = showCat ? 5 : 4;
   // 品名：新しいリンクは["お茶","本"]、以前のリンクは[["品名",金額]]
   const goods = i => [...new Set((Array.isArray(i.n) ? i.n : []).map(x => String(Array.isArray(x) ? x[0] ?? '' : x ?? '').trim()).filter(Boolean))];
@@ -81,7 +81,7 @@
           const det = detail(i);
           return `<tr class="row${det ? ' has' : ''}" ${det ? `data-k="${k}" tabindex="0" role="button" aria-expanded="false"` : ''}>
             <td class="date">${esc(i.d)}${i.t ? `<br><span class="muted">${esc(i.t)}</span>` : ''}</td>
-            <td>${esc(i.p) || '<span class="muted">—</span>'}${showMemo && i.m ? `<div class="muted small">${esc(i.m)}</div>` : ''}
+            <td>${esc(i.p) || (i.s ? '' : '<span class="muted">—</span>')}${i.s ? `<div class="route-line">${esc(i.s)}</div>` : ''}${showMemo && i.m ? `<div class="muted small">${esc(i.m)}</div>` : ''}
               ${goods(i).length ? `<div class="goods-line">${goods(i).map(esc).join('・')}</div>` : ''}
               ${det ? '<div class="badges"><span class="b">🧾 レシートを見る</span></div>' : ''}</td>
             ${showCat ? `<td>${esc(i.c)}</td>` : ''}
@@ -142,8 +142,8 @@
   document.getElementById('csv').addEventListener('click', () => {
     const cell = v => { let x = String(v ?? ''); if (/^[=+\-@\t\r]/.test(x)) x = "'" + x; return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; }; // 数式として実行されないよう先頭に'
     const num = n => String(Math.round(Number(n) || 0)); // 金額は数値のまま（マイナスも計算できるように）
-    const head = ['日付', '時刻', '内容', ...(showCat ? ['区分'] : []), ...(showMemo ? ['メモ'] : []), '品名', '金額', ...(anyPart ? ['請求割合', '請求額'] : [])];
-    const rows = items.map(i => [i.d, i.t || '', i.p || '', ...(showCat ? [i.c || ''] : []), ...(showMemo ? [i.m || ''] : []), goods(i).join('・'),
+    const head = ['日付', '時刻', '内容', ...(showRoute ? ['区間'] : []), ...(showCat ? ['区分'] : []), ...(showMemo ? ['メモ'] : []), '品名', '金額', ...(anyPart ? ['請求割合', '請求額'] : [])];
+    const rows = items.map(i => [i.d, i.t || '', i.p || '', ...(showRoute ? [i.s || ''] : []), ...(showCat ? [i.c || ''] : []), ...(showMemo ? [i.m || ''] : []), goods(i).join('・'),
       { n: i.a }, ...(anyPart ? [`${q(i)}%`, { n: lineBill(i) }] : [])]);
     const blank = head.length - (anyPart ? 3 : 1);
     const foot = [['合計', ...Array(blank - 1).fill(''), { n: d.total }, ...(anyPart ? ['', ''] : [])]];

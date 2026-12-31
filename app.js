@@ -1,6 +1,6 @@
 // ===== マイ会計簿 本体 =====
 // 画面に出すバージョン。公開するたびに sw.js の VERSION と同じ番号に上げる
-const APP_VERSION = 'v86', APP_DATE = '2026-12-30';
+const APP_VERSION = 'v87', APP_DATE = '2026-12-31';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1047,6 +1047,8 @@ async function packGuest(obj) {
 const PCT_OPTS = sel => [100, 90, 80, 70, 60, 50, 40, 30, 20, 10].map(v => `<option value="${v}"${v === sel ? ' selected' : ''}>${v === 100 ? '全額' : v + '%'}</option>`).join('');
 // 買い物ごとの請求額：金額 × 割合（収入はマイナス）。1円未満は切り上げ
 const lineBill = (t, pct) => { const a = t.kind === 'income' ? -t.amount : t.amount; return pct >= 100 ? a : Math.ceil(a * pct / 100); };
+// 交通費の区間（「東京→千葉」）。駅名が無ければ空文字
+const routeOf = t => [t.transit?.from, t.transit?.to].map(x => String(x || '').trim()).filter(Boolean).join('→');
 const Guest = {
   items: [], total: 0, billed: 0, pcts: new Map(), touched: false,
   open() {
@@ -1061,7 +1063,7 @@ const Guest = {
     $('#guest-pct-all').innerHTML = '<option value="">—</option>' + PCT_OPTS(-1);
     $('#guest-lines').innerHTML = this.items.map(t => `<div class="gline" data-id="${t.id}">
       <span class="gl-d">${esc(t.date.slice(5).replace('-', '/'))}</span>
-      <span class="gl-p">${esc(t.payee || (t.transit ? `${t.transit.from}→${t.transit.to}` : '') || '（内容なし）')}</span>
+      <span class="gl-p">${esc([t.payee, routeOf(t)].filter(Boolean).join(' ') || '（内容なし）')}</span>
       <span class="num gl-a">${t.kind === 'income' ? '−' : ''}${yen(t.amount)}</span>
       <select class="gl-pct" aria-label="請求割合">${PCT_OPTS(100)}</select>
       <span class="num gl-b"></span></div>`).join('');
@@ -1156,7 +1158,8 @@ const Guest = {
       v: 1, title: f.title.value.trim() || 'ご請求', to: f.to.value.trim(), from: f.from.value.trim(), msg: f.msg.value.trim(),
       issued: today(), split: n, total: this.total, billed: this.billed, amount,
       items: this.items.map(t => ({
-        d: t.date, t: normTime(t.time), p: t.payee || (t.transit && (t.transit.from || t.transit.to) ? `${t.transit.from}→${t.transit.to}` : ''),
+        d: t.date, t: normTime(t.time), p: t.payee || '',
+        s: f.showRoute.checked && routeOf(t) || undefined, // 交通費の区間（駅名）
         c: f.showCat.checked ? (t.category || '') : '', m: f.showMemo.checked ? (t.memo || '') : '',
         a: t.kind === 'income' ? -t.amount : t.amount,
         n: f.showItems.checked && t.items?.some(i => i.name) ? [...new Set(t.items.filter(i => i.name).map(i => (i.genre || i.name).trim()))] : undefined, // ざっくり品名（重複なし）
