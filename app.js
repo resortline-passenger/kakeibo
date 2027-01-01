@@ -1,6 +1,6 @@
 // ===== マイ会計簿 本体 =====
 // 画面に出すバージョン。公開するたびに sw.js の VERSION と同じ番号に上げる
-const APP_VERSION = 'v87', APP_DATE = '2026-12-31';
+const APP_VERSION = 'v88', APP_DATE = '2027-01-01';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -786,7 +786,11 @@ renderers.dashboard = () => {
     const r = reconsOf(a.id).at(-1);
     if (a.type === 'invest') continue; // 証券口座の差は評価損益（資産サマリーに表示）
     if (!r) alerts.push(`「${esc(a.name)}」はまだ残高照合していません。`);
-    else if (r.actual !== r.book) alerts.push(`「${esc(a.name)}」の前回照合（${r.date}）で ${yen(r.actual - r.book)} のズレがありました。`);
+    else if (r.actual !== r.book && !['open', 'done'].includes(r.gap?.st)) alerts.push(`「${esc(a.name)}」の前回照合（${r.date}）で ${yen(r.actual - r.book)} のズレがありました。`);
+  }
+  for (const { id, r } of gapList('open')) {
+    const now = gapNow(id, r);
+    alerts.push(`「${esc(acctName(id))}」に原因不明の差異 <b>${signed(r.gap.d)}</b>（${r.date}）の記録があります。${now === 0 ? 'いまは差額がなくなっています。' : now !== r.gap.d ? `残りは ${signed(now)} です。` : ''}`);
   }
   $('#dash-alerts').innerHTML = alerts.length
     ? `<div class="alert warn">${alerts.join('<br>')}　<button class="link" data-goto="accounts">残高照合へ</button></div>`
@@ -2525,15 +2529,90 @@ $('#transit-export').addEventListener('click', () => {
 });
 
 // ---------- 口座・照合 ----------
+// ---------- 差異の記録 ----------
+// 原因の分からない差額を、残高の記録（recons）に gap として残す。残高も取引も変えない
+// gap = { st: 'open' 調査中 / 'done' 解決済み / 'off' 取り消し, d: 記録した時の差額, memo, mAt: 更新時刻, doneAt }
+const signed = n => (n > 0 ? '+' : '') + yen(n);
+const txEffect = (t, id) => t.kind === 'transfer' ? (t.toAccountId === id ? t.amount : 0) - (t.accountId === id ? t.amount : 0)
+  : t.accountId !== id ? 0 : t.kind === 'income' ? t.amount : -t.amount;
+// いま残っている差額。記録した後に足した残高調整（原因の解明ではない）と、同じ日の記録時刻より後の取引は数えない
+function gapNow(id, r) {
+  const w = new Date(r.at), p = n => String(n).padStart(2, '0');
+  const sameDay = r.date === `${w.getFullYear()}-${p(w.getMonth() + 1)}-${p(w.getDate())}`, hm = `${p(w.getHours())}:${p(w.getMinutes())}`;
+  let book = balanceOf(id, r.date);
+  for (const t of S.tx) {
+    if (t.date > r.date || !((t.createdAt || 0) > r.at)) continue;
+    if (isAdj(t) || (sameDay && t.date === r.date && normTime(t.time) > hm)) book -= txEffect(t, id);
+  }
+  return r.actual - book;
+}
+const gapList = st => S.accounts.flatMap(a => reconsOf(a.id).filter(r => r.gap?.st === st).map(r => ({ id: a.id, r })))
+  .sort((a, b) => b.r.date.localeCompare(a.r.date) || b.r.at - a.r.at);
+async function setGap(id, at, patch) {
+  const r = (S.recons[id] || []).find(x => x.at === at); if (!r) return;
+  r.gap = { ...r.gap, ...patch, mAt: Date.now() };
+  await DB.setMeta('recons', S.recons);
+  renderers.accounts();
+}
+const askGapMemo = (id, d, memo = '') => prompt(`「${acctName(id)}」の差額 ${signed(d)} を「原因不明の差異」として記録します。\n残高や取引は変わりません。\n\nメモ（心当たりなど。空欄でも記録できます）`, memo);
+// 差額と金額が合う取引を、記録日までの約2か月から探す
+function gapClues(id, r, d) {
+  if (!d) return '';
+  const since = new Date(new Date(r.date + 'T00:00:00Z') - 62 * 86400000).toISOString().slice(0, 10), out = [];
+  for (const t of S.tx) {
+    if (isAdj(t) || t.date > r.date || t.date < since) continue;
+    const e = txEffect(t, id);
+    const why = e ? (e === -d ? 'この口座に余分に登録されているかも（二重登録・口座ちがい）' : e * 2 === -d ? '支出と収入が逆かも' : '')
+      : t.kind !== 'transfer' && txEffect(t, t.accountId) === d ? 'この口座の取引かも（別の口座に登録されている）' : '';
+    if (why) out.push({ t, why });
+  }
+  out.sort((a, b) => b.t.date.localeCompare(a.t.date));
+  return `<details class="gap-clue"><summary>手がかり（金額が合う取引 ${out.length}件）</summary>${out.length
+    ? `<ul>${out.slice(0, 8).map(({ t, why }) => `<li>${t.date}　${esc(t.payee || KIND[t.kind])}　${yen(t.amount)}（${esc(acctName(t.accountId))}）<div class="small muted">${why}</div></li>`).join('')}</ul>${out.length > 8 ? `<p class="small muted">ほか ${out.length - 8}件</p>` : ''}`
+    : `<p class="small muted">金額が合う取引は見つかりませんでした。${d < 0 ? '登録していない支払いがないか' : '登録していない返金・入金がないか'}、明細と見比べてください。</p>`}</details>`;
+}
+function drawGaps() {
+  const open = gapList('open'), done = gapList('done');
+  const head = '<tr><th>記録した日</th><th>口座</th><th class="num">記録した時の差額</th><th class="num">いまの差額</th><th>メモ</th><th></th></tr>';
+  const row = ({ id, r }, fin) => {
+    const now = gapNow(id, r), adj = balanceOf(id, r.date) === r.actual && now !== 0;
+    return `<tr data-id="${id}" data-at="${r.at}"><td class="nowrap">${r.date}</td><td>${esc(acctName(id))}</td><td class="num">${signed(r.gap.d)}</td>
+      <td class="num">${now === 0 ? '<span class="ok">0円 ✓</span>' : `<span class="ng">${signed(now)}</span>`}${adj ? '<div class="small muted">残高調整で合わせ済み</div>' : ''}</td>
+      <td><input class="gap-memo" value="${esc(r.gap.memo || '')}" placeholder="心当たり・調べたこと" aria-label="メモ">${fin ? `<div class="small muted">${r.gap.doneAt ? `${r.gap.doneAt} に解決済み` : '解決済み'}</div>` : now === 0 ? '<div class="small ok">差額がなくなりました。「解決済みにする」を押してください</div>' : gapClues(id, r, now)}</td>
+      <td class="nowrap">${fin ? '<button class="small secondary gap-reopen">調査中に戻す</button>' : '<button class="small gap-done">解決済みにする</button> <button class="small secondary gap-off">記録を取り消す</button>'}</td></tr>`;
+  };
+  $('#gap-table').innerHTML = open.length ? head + open.map(g => row(g)).join('') : '<tr><td class="muted">調査中の差異はありません</td></tr>';
+  $('#gap-done-box').hidden = !done.length;
+  $('#gap-done-box summary').textContent = `解決済みの差異（${done.length}件）`;
+  $('#gap-done-table').innerHTML = head + done.map(g => row(g, true)).join('');
+  stackTable($('#gap-table')); stackTable($('#gap-done-table'));
+}
+$('#gap-panel').addEventListener('change', e => {
+  const tr = e.target.closest('tr[data-at]');
+  if (tr && e.target.classList.contains('gap-memo')) setGap(tr.dataset.id, +tr.dataset.at, { memo: e.target.value.trim() });
+});
+$('#gap-panel').addEventListener('click', async e => {
+  const tr = e.target.closest('tr[data-at]'); if (!tr || !e.target.matches('button')) return;
+  const id = tr.dataset.id, at = +tr.dataset.at, memo = $('.gap-memo', tr).value.trim();
+  if (e.target.classList.contains('gap-done')) {
+    const m = prompt('解決済みにします。分かった原因などがあれば、メモに残せます。', memo); if (m == null) return;
+    await setGap(id, at, { st: 'done', memo: m.trim(), doneAt: today() }); toast('解決済みにしました');
+  } else if (e.target.classList.contains('gap-reopen')) await setGap(id, at, { st: 'open', memo, doneAt: '' });
+  else if (e.target.classList.contains('gap-off')) {
+    if (!confirm('差異の記録を取り消しますか？\n残高の記録そのものは「日付を指定して残高を記録」の表に残ります。')) return;
+    await setGap(id, at, { st: 'off' });
+  }
+});
 renderers.accounts = () => {
+  drawGaps();
   $('#recon-table').innerHTML = `<tr><th>口座</th><th class="num">帳簿残高</th><th>実際の残高</th><th class="num">差額</th><th>前回照合</th><th></th></tr>` +
     S.accounts.map(a => {
       const r = reconsOf(a.id).at(-1);
       const inv = a.type === 'invest';
       return `<tr data-id="${a.id}"><td>${esc(a.name)}${inv ? '<div class="small muted">帳簿残高＝入金額（元本）</div>' : ''}</td><td class="num">${yen(balanceOf(a.id))}</td>
         <td><input class="actual amt" inputmode="numeric" placeholder="${inv ? '評価額' : '実残高'}"></td><td class="num diff">—</td>
-        <td>${r ? `${r.date}　${inv ? `<span class="${r.actual >= r.book ? 'inc' : 'exp'}">評価損益 ${r.actual >= r.book ? '+' : ''}${yen(r.actual - r.book)}</span>` : r.actual === r.book ? '<span class="ok">一致</span>' : `<span class="ng">${yen(r.actual - r.book)}</span>`}` : '<span class="muted">未照合</span>'}</td>
-        <td style="white-space:nowrap"><button class="small rec" disabled>${inv ? '評価額を記録' : '照合を記録'}</button>${inv ? '' : ' <button class="small secondary adj" disabled>差額を調整</button>'}</td></tr>`;
+        <td>${r ? `${r.date}　${inv ? `<span class="${r.actual >= r.book ? 'inc' : 'exp'}">評価損益 ${r.actual >= r.book ? '+' : ''}${yen(r.actual - r.book)}</span>` : r.actual === r.book ? '<span class="ok">一致</span>' : `<span class="ng">${yen(r.actual - r.book)}</span>${{ open: '（調査中）', done: '（解決済み）' }[r.gap?.st] || ''}`}` : '<span class="muted">未照合</span>'}</td>
+        <td class="recon-ops"><button class="small rec" disabled>${inv ? '評価額を記録' : '照合を記録'}</button>${inv ? '' : ' <button class="small secondary gap" disabled title="残高は直さず、原因不明の差額として記録に残します">差異として記録</button> <button class="small secondary adj" disabled>差額を調整</button>'}</td></tr>`;
     }).join('');
   // 日付を指定した残高の記録
   const bf = $('#bal-add');
@@ -2546,7 +2625,7 @@ renderers.accounts = () => {
         const book = balanceOf(r.id, r.date), d = r.actual - book;
         return `<tr data-id="${r.id}" data-at="${r.at}"><td class="nowrap">${r.date}</td><td>${esc(acctName(r.id))}</td><td class="num">${yen(r.actual)}</td><td class="num">${yen(book)}</td>
           <td class="num">${d === 0 ? '<span class="ok">一致 ✓</span>' : `<span class="ng">${d > 0 ? '+' : ''}${yen(d)}</span>`}</td>
-          <td class="nowrap">${d ? '<button class="small secondary bal-init" title="この日の帳簿残高が記録と一致するように、口座の開始残高を直します">開始残高で合わせる</button> ' : ''}<button class="small secondary bal-del">削除</button></td></tr>`;
+          <td class="nowrap">${d && !['open', 'done'].includes(r.gap?.st) && acct(r.id)?.type !== 'invest' ? '<button class="small secondary bal-gap" title="残高は直さず、原因不明の差額として記録に残します">差異として記録</button> ' : ''}${d ? '<button class="small secondary bal-init" title="この日の帳簿残高が記録と一致するように、口座の開始残高を直します">開始残高で合わせる</button> ' : ''}<button class="small secondary bal-del">削除</button></td></tr>`;
       }).join('')
     : '<tr><td class="muted">まだ記録はありません</td></tr>';
   $('#acct-table').innerHTML = `<tr><th>口座名</th><th>種類</th><th title="レシートの支払方法や銀行明細でこの口座を見分ける手がかり。カンマ区切り">見分け方</th><th class="num">開始残高</th><th class="num">現在残高</th><th>取引数</th><th></th></tr>` +
@@ -2565,20 +2644,25 @@ $('#recon-table').addEventListener('input', e => {
   const book = balanceOf(tr.dataset.id);
   const d = v == null ? null : v - book;
   $('.diff', tr).innerHTML = d == null ? '—' : d === 0 ? '<span class="ok">0円 ✓</span>' : `<span class="ng">${d > 0 ? '+' : ''}${yen(d)}</span>`;
-  $('.rec', tr).disabled = v == null; if ($('.adj', tr)) $('.adj', tr).disabled = !d;
+  $('.rec', tr).disabled = v == null; for (const b of $$('.adj, .gap', tr)) b.disabled = !d;
 });
 $('#recon-table').addEventListener('click', async e => {
   const tr = e.target.closest('tr[data-id]'); if (!tr || !e.target.matches('button')) return;
   const id = tr.dataset.id, a = acct(id);
   const actual = Parsers.parseYen($('.actual', tr).value); if (actual == null) return;
   const book = balanceOf(id), diff = actual - book;
+  let gap;
+  if (e.target.classList.contains('gap')) {
+    const memo = askGapMemo(id, diff); if (memo == null) return;
+    gap = { st: 'open', d: diff, memo: memo.trim(), mAt: Date.now() };
+  }
   if (e.target.classList.contains('adj')) {
     if (!confirm(`「${a.name}」に ${diff > 0 ? '+' : ''}${yen(diff)} の残高調整を記録します（口座残高には反映しますが、支出・収入には含めません）。\n原因が分かる場合は、調整ではなく漏れている取引を登録するのがおすすめです。続けますか？`)) return;
     await saveTx({ kind: diff > 0 ? 'income' : 'expense', date: today(), amount: Math.abs(diff), accountId: id, category: ADJUST_CAT, payee: '残高調整', memo: `帳簿 ${yen(book)} → 実残高 ${yen(actual)}`, source: 'adjust' });
   }
-  (S.recons[id] ||= []).push({ date: today(), actual, book: e.target.classList.contains('adj') ? actual : book, at: Date.now() });
+  (S.recons[id] ||= []).push({ date: today(), actual, book: e.target.classList.contains('adj') ? actual : book, at: Date.now(), ...(gap && { gap }) });
   await DB.setMeta('recons', S.recons);
-  toast(a.type === 'invest' ? `「${a.name}」の評価額 ${yen(actual)} を記録しました（評価損益 ${diff >= 0 ? '+' : ''}${yen(diff)}）` : diff === 0 || e.target.classList.contains('adj') ? `「${a.name}」照合OK` : `「${a.name}」差額 ${yen(diff)} を記録しました`);
+  toast(a.type === 'invest' ? `「${a.name}」の評価額 ${yen(actual)} を記録しました（評価損益 ${diff >= 0 ? '+' : ''}${yen(diff)}）` : diff === 0 || e.target.classList.contains('adj') ? `「${a.name}」照合OK` : gap ? `「${a.name}」の差異 ${signed(diff)} を記録しました` : `「${a.name}」差額 ${yen(diff)} を記録しました`);
   renderers.accounts();
 });
 $('#bal-add').addEventListener('submit', async e => {
@@ -2597,8 +2681,12 @@ $('#bal-table').addEventListener('click', async e => {
   const tr = e.target.closest('tr[data-at]'); if (!tr) return;
   const id = tr.dataset.id, at = +tr.dataset.at, r = (S.recons[id] || []).find(x => x.at === at); if (!r) return;
   if (e.target.classList.contains('bal-del')) {
-    if (!confirm(`${r.date} の「${acctName(id)}」${yen(r.actual)} の記録を削除しますか？`)) return;
+    if (!confirm(`${r.date} の「${acctName(id)}」${yen(r.actual)} の記録を削除しますか？${['open', 'done'].includes(r.gap?.st) ? '\n「原因不明の差異」の記録も一緒に消えます。' : ''}`)) return;
     r.del = true; // 同期しても復活しないよう、削除の印を付ける
+  } else if (e.target.classList.contains('bal-gap')) {
+    const d = gapNow(id, r); if (!d) return toast('記録した時点の差額は0円です（その後の取引で変わっています）');
+    const memo = askGapMemo(id, d, r.gap?.memo); if (memo == null) return;
+    await setGap(id, at, { st: 'open', d, memo: memo.trim() }); return toast('差異を記録しました');
   } else if (e.target.classList.contains('bal-init')) {
     const a = acct(id), d = r.actual - balanceOf(id, r.date);
     if (!confirm(`「${a.name}」の開始残高を ${yen(a.initial)} → ${yen(a.initial + d)} に直し、${r.date} の帳簿残高を ${yen(r.actual)} に合わせます。\nすべての日付の残高が ${d > 0 ? '+' : ''}${yen(d)} ずれます。この記録より前の取引を登録していない場合に使ってください。続けますか？`)) return;
@@ -2776,7 +2864,8 @@ $('#backup-merge').addEventListener('change', async e => {
     for (const a of d.accounts) if (!acct(a.id)) S.accounts.push(a);
     for (const k of ['expense', 'income']) S.cats[k] = [...new Set([...S.cats[k], ...(d.cats?.[k] || [])])];
     for (const [id, list] of Object.entries(d.recons || {})) {
-      const seen = new Set((S.recons[id] ||= []).map(r => r.at));
+      const seen = new Map((S.recons[id] ||= []).map(r => [r.at, r]));
+      for (const r of list) { const m = seen.get(r.at); if (m && (r.gap?.mAt || 0) > (m.gap?.mAt || 0)) m.gap = r.gap; }
       S.recons[id].push(...list.filter(r => !seen.has(r.at)));
       S.recons[id].sort((a, b) => a.at - b.at);
     }

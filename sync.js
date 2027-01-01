@@ -81,7 +81,10 @@ const SyncCore = (() => {
         for (const r of list) {
           const m = byAt.get(r.at);
           if (!m) { const c = { ...r }; cur.push(c); byAt.set(r.at, c); }
-          else if (r.del && !m.del) m.del = true; // どちらかで削除した記録は削除
+          else {
+            if (r.del && !m.del) m.del = true; // どちらかで削除した記録は削除
+            if ((r.gap?.mAt || 0) > (m.gap?.mAt || 0)) m.gap = r.gap; // 差異のメモ・状態は新しい方
+          }
         }
       }
     }

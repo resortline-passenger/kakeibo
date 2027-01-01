@@ -374,3 +374,9 @@ table.assets .atotal th.num { text-align: right; }
 }
 /* 見出しの横のバージョン */
 .app-ver { font-size: 12px; font-weight: 400; color: var(--muted, #6b7280); }
+/* 差異の記録 */
+.recon-ops { white-space: nowrap; }
+.gap-memo { min-width: 15em; }
+.gap-clue { font-size: 13px; margin-top: 4px; }
+.gap-clue ul { margin: 4px 0; padding-left: 1.2em; }
+@media (max-width: 720px) { .recon-ops { white-space: normal; display: flex; flex-wrap: wrap; gap: 6px; } .gap-memo { min-width: 0; } }

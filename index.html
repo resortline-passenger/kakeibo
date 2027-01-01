@@ -226,6 +226,12 @@
       <p class="hint">財布の中身や銀行アプリの残高など「実際の残高」を入力すると、帳簿との差額を表示します。差額が0円なら1円も漏れていません。</p>
       <div class="tablewrap"><table id="recon-table"></table></div>
     </div>
+    <div class="panel" id="gap-panel">
+      <h2>原因不明の差異の記録</h2>
+      <p class="hint">心当たりのない差額を、残高を直さずに残しておけます。上の「残高照合」で実際の残高を入れて「差異として記録」を押してください。あとで漏れていた取引を登録すると「いまの差額」が減り、0円になれば解決です。</p>
+      <div class="tablewrap"><table id="gap-table" class="stack"></table></div>
+      <details id="gap-done-box" hidden><summary>解決済みの差異</summary><div class="tablewrap"><table id="gap-done-table" class="stack"></table></div></details>
+    </div>
     <div class="panel">
       <h2>日付を指定して残高を記録</h2>
       <p class="hint">「◯月◯日時点で、この口座に◯円あった」を記録します。通帳・銀行アプリ・カード明細の残高を入れると、その日の終わりの帳簿残高と比べて、取引の漏れがないか確認できます（クレジットカードの未払い額はマイナスで入力）。</p>
